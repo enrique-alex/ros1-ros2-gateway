@@ -57,6 +57,12 @@ function conn = connect_robot(varargin)
         fprintf(2, '[connect_robot][ERROR] Aucun message reçu sur %s en %.1fs.\n', jointTopic, timeoutSec);
         fprintf(2, '  Topics visibles (%d) : %s\n', numel(topics), strjoin(topics', ', '));
         fprintf(2, '  Causes probables : QoS incompatible (BestEffort vs Reliable), pare-feu Windows, ou FASTRTPS_DEFAULT_PROFILES_FILE absent.\n');
+        safeDeleteHandle(jointSub);
+        safeDeleteHandle(tfStaticSub);
+        safeDeleteHandle(watchdogSub);
+        safeDeleteHandle(gwHbSub);
+        safeDeleteHandle(trajPub);
+        safeDeleteHandle(node);
         rethrow(ex);
     end
 
@@ -118,7 +124,7 @@ function conn = connect_robot(varargin)
     conn.close = @closeConnection;
 
     function onHeartbeatTick(~, ~)
-        if isClosed || isempty(hbPub)
+        if isClosed || isempty(hbPub) || (isa(hbPub, 'handle') && ~isvalid(hbPub))
             return;
         end
         elapsed = toc(hbT0);
@@ -134,6 +140,10 @@ function conn = connect_robot(varargin)
     end
 
     function stateStruct = getWatchdogState()
+        if isClosed || isempty(watchdogSub) || (isa(watchdogSub, 'handle') && ~isvalid(watchdogSub))
+            stateStruct = struct('state', 'CLOSED', 'raw', '');
+            return;
+        end
         latest = watchdogSub.LatestMessage;
         if isempty(latest) || isempty(latest.data)
             stateStruct = struct('state', 'UNAVAILABLE', 'raw', '');
@@ -155,13 +165,27 @@ function conn = connect_robot(varargin)
             stop(hbTimer);
             delete(hbTimer);
         end
-        jointSub = []; %#ok<NASGU>
-        tfStaticSub = []; %#ok<NASGU>
-        watchdogSub = []; %#ok<NASGU>
-        gwHbSub = []; %#ok<NASGU>
-        hbPub = []; %#ok<NASGU>
-        trajPub = []; %#ok<NASGU>
-        node = []; %#ok<NASGU>
+        % Libération explicite des handles DDS (même si conn reste dans le workspace appelant)
+        safeDeleteHandle(jointSub);
+        safeDeleteHandle(tfStaticSub);
+        safeDeleteHandle(watchdogSub);
+        safeDeleteHandle(gwHbSub);
+        safeDeleteHandle(hbPub);
+        safeDeleteHandle(trajPub);
+        safeDeleteHandle(node);
+        jointSub = [];
+        tfStaticSub = [];
+        watchdogSub = [];
+        gwHbSub = [];
+        hbPub = [];
+        trajPub = [];
+        node = [];
         fprintf('[connect_robot] Connexion ROS 2 fermée proprement.\n');
+    end
+end
+
+function safeDeleteHandle(h)
+    if ~isempty(h) && isa(h, 'handle') && isvalid(h)
+        delete(h);
     end
 end

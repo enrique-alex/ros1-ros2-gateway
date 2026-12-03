@@ -7,11 +7,15 @@ MASTER_WAIT_SEC="${ROS_MASTER_WAIT_SEC:-30}"
 
 source_ros1_only() {
   set +u
-  # Garantir l'absence de shadowing Python par ROS 2 Jazzy
+  # Garantir l'absence de shadowing Python par ROS 2 Jazzy ou bridge_ws
   unset AMENT_PREFIX_PATH COLCON_PREFIX_PATH ROS_VERSION ROS_DISTRO
   if [ -n "${PYTHONPATH:-}" ]; then
-    PYTHONPATH=$(printf '%s' "${PYTHONPATH}" | tr ':' '\n' | grep -v '^/opt/ros/jazzy' | paste -sd ':' - || true)
-    export PYTHONPATH
+    PYTHONPATH=$(printf '%s' "${PYTHONPATH}" | tr ':' '\n' | grep -vE '^(/opt/ros/jazzy|/opt/bridge_ws)' | paste -sd ':' - || true)
+    if [ -n "${PYTHONPATH}" ]; then
+      export PYTHONPATH
+    else
+      unset PYTHONPATH
+    fi
   fi
   source /opt/ros/one/setup.bash
   set -u
@@ -25,6 +29,7 @@ source_ros2_only() {
 
 source_bridge_dual() {
   set +u
+  unset ROS_DISTRO ROS_VERSION
   source /opt/ros/one/setup.bash
   source /opt/ros/jazzy/setup.bash
   if [ -f /opt/bridge_ws/install/local_setup.bash ]; then
@@ -41,17 +46,18 @@ configure_fastdds_profile() {
 
   local rpi_ip="${RPI_IP:-}"
   local win_ip="${WINDOWS_ETH_IP:-}"
+  local runtime_xml="/tmp/fastdds_rpi_runtime.xml"
   # Si aucune surcharge IP n'est demandée ou si les IP correspondent déjà au modèle, conserver le fichier tel quel
   if [ -z "${rpi_ip}" ] && [ -z "${win_ip}" ]; then
+    rm -f "${runtime_xml}"
     return 0
   fi
   rpi_ip="${rpi_ip:-192.168.10.2}"
   win_ip="${win_ip:-192.168.10.10}"
   if [ "${rpi_ip}" = "192.168.10.2" ] && [ "${win_ip}" = "192.168.10.10" ]; then
+    rm -f "${runtime_xml}"
     return 0
   fi
-
-  local runtime_xml="/tmp/fastdds_rpi_runtime.xml"
   python3 - "${rpi_ip}" "${win_ip}" "${runtime_xml}" <<'PY'
 import ipaddress
 import sys
@@ -127,22 +133,25 @@ wait_for_ros1_master() {
 
 case "${MODE}" in
   bridge)
-    source_bridge_dual
     configure_fastdds_profile
     echo "[gateway] Démarrage Couche 1 : ros1_bridge (parameter_bridge)"
     echo "[gateway] ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42} | RMW=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
     echo "[gateway] FASTDDS XML=${FASTRTPS_DEFAULT_PROFILES_FILE:-<défaut>} (RPI_IP=${RPI_IP:-192.168.10.2}, WIN_IP=${WINDOWS_ETH_IP:-192.168.10.10})"
-
-    wait_for_ros1_master || exit 1
 
     if [ ! -f "${BRIDGE_CONFIG_FILE}" ]; then
       echo "[gateway][ERROR] Fichier liste blanche introuvable : ${BRIDGE_CONFIG_FILE}" >&2
       exit 1
     fi
 
-    echo "[gateway] Chargement de la liste blanche YAML sur le Parameter Server ROS 1 : ${BRIDGE_CONFIG_FILE}"
-    rosparam load "${BRIDGE_CONFIG_FILE}"
+    # Exécuter l'attente Master + rosparam load en sous-shell ROS 1 pur (zéro shadowing PYTHONPATH par Jazzy)
+    (
+      source_ros1_only
+      wait_for_ros1_master || exit 1
+      echo "[gateway] Chargement de la liste blanche YAML sur le Parameter Server ROS 1 : ${BRIDGE_CONFIG_FILE}"
+      rosparam load "${BRIDGE_CONFIG_FILE}"
+    )
 
+    source_bridge_dual
     exec ros2 run ros1_bridge parameter_bridge
     ;;
 

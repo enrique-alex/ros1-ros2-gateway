@@ -115,7 +115,12 @@ def _run_ros_node() -> int:
     try:
         import rclpy
         from rclpy.node import Node
-        from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+        from rclpy.qos import (
+            DurabilityPolicy,
+            HistoryPolicy,
+            QoSProfile,
+            ReliabilityPolicy,
+        )
         from sensor_msgs.msg import JointState
         from std_msgs.msg import Header, String
     except ImportError as exc:

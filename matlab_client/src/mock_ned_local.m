@@ -140,7 +140,7 @@ function sim = mock_ned_local(varargin)
     end
 
     function onTimerTick(~, ~)
-        if state.stopped
+        if state.stopped || isempty(jointPub) || ~isvalid(jointPub) || isempty(tfPub) || ~isvalid(tfPub)
             return;
         end
         nowSec = toc(state.t0);
@@ -191,13 +191,26 @@ function sim = mock_ned_local(varargin)
             stop(pubTimer);
             delete(pubTimer);
         end
-        subNed = []; %#ok<NASGU>
-        subGen = []; %#ok<NASGU>
-        jointPub = []; %#ok<NASGU>
-        tfPub = []; %#ok<NASGU>
-        tfStaticPub = []; %#ok<NASGU>
-        node = []; %#ok<NASGU>
+        % Libération explicite des handles DDS (même si sim reste dans le workspace appelant)
+        safeDeleteHandle(subNed);
+        safeDeleteHandle(subGen);
+        safeDeleteHandle(jointPub);
+        safeDeleteHandle(tfPub);
+        safeDeleteHandle(tfStaticPub);
+        safeDeleteHandle(node);
+        subNed = [];
+        subGen = [];
+        jointPub = [];
+        tfPub = [];
+        tfStaticPub = [];
+        node = [];
         fprintf('[mock_ned_local] Arrêté proprement.\n');
+    end
+end
+
+function safeDeleteHandle(h)
+    if ~isempty(h) && isa(h, 'handle') && isvalid(h)
+        delete(h);
     end
 end
 

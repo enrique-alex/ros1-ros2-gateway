@@ -41,8 +41,10 @@ fi
 
 echo ""
 echo "--- 2. Topics ROS 2 & état Watchdog ---"
+FASTDDS_ENV_SNIPPET='if [ -f /tmp/fastdds_rpi_runtime.xml ]; then export FASTRTPS_DEFAULT_PROFILES_FILE=/tmp/fastdds_rpi_runtime.xml FASTDDS_DEFAULT_PROFILES_FILE=/tmp/fastdds_rpi_runtime.xml; fi'
+
 if docker inspect -f '{{.State.Running}}' ros1_ros2_bridge 2>/dev/null | grep -q true; then
-  TOPICS=$(docker exec ros1_ros2_bridge bash -c "source /opt/ros/jazzy/setup.bash && ros2 topic list" 2>/dev/null || true)
+  TOPICS=$(docker exec ros1_ros2_bridge bash -c "${FASTDDS_ENV_SNIPPET}; source /opt/ros/jazzy/setup.bash && ros2 topic list" 2>/dev/null || true)
   echo "${TOPICS}"
   if echo "${TOPICS}" | grep -qx "/joint_states"; then
     echo "[PASS] Topic /joint_states visible côté ROS 2."
@@ -53,9 +55,17 @@ fi
 
 if docker inspect -f '{{.State.Running}}' gateway_watchdog 2>/dev/null | grep -q true; then
   WD_STATE=$(docker exec gateway_watchdog bash -c \
-    "source /opt/ros/jazzy/setup.bash && timeout 3 ros2 topic echo --once --qos-durability transient_local /gateway/watchdog_state 2>/dev/null" || true)
+    "${FASTDDS_ENV_SNIPPET}; source /opt/ros/jazzy/setup.bash && timeout 3 ros2 topic echo --once --qos-reliability reliable --qos-durability transient_local /gateway/watchdog_state 2>/dev/null" || true)
   if [ -n "${WD_STATE}" ]; then
-    echo "État Watchdog : $(echo "${WD_STATE}" | grep -m1 'data:' || echo "${WD_STATE}" | head -n 1)"
+    WD_LINE=$(printf '%s\n' "${WD_STATE}" | awk 'NR==1 {first=$0} /data:/ {print; found=1; exit} END {if (!found && first != "") print first}')
+    echo "État Watchdog : ${WD_LINE}"
+    if printf '%s\n' "${WD_STATE}" | grep -Eq '"state"[[:space:]]*:[[:space:]]*"(FAILSAFE|DEGRADED)"'; then
+      echo "[WARN] Watchdog en état dégradé ou fail-safe (FAILSAFE/DEGRADED) !"
+    elif printf '%s\n' "${WD_STATE}" | grep -Eq '"state"[[:space:]]*:[[:space:]]*"OK"'; then
+      echo "[PASS] Watchdog nominal (OK)."
+    else
+      echo "[INFO] Watchdog en initialisation ou état transitoire."
+    fi
   else
     echo "[WARN] Aucun message /gateway/watchdog_state lu en 3 s."
   fi

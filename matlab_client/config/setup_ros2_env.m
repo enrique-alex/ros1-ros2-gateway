@@ -121,6 +121,6 @@ function writeTextFile(filePath, textContent)
     if fid < 0
         error('setup_ros2_env:WriteFailed', 'Impossible d''écrire le profil XML : %s', filePath);
     end
-    cleaner = onCleanup(@() fclose(fid)); %#ok<NASGU>
+    cleaner = onCleanup(@() fclose(fid));
     fwrite(fid, textContent, 'char');
 end

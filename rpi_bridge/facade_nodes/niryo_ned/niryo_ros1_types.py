@@ -14,7 +14,7 @@ Les sommes MD5 et schémas binaires ont été vérifiés directement sur
 from __future__ import annotations
 
 import struct
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, ClassVar
 
 try:
     import genpy  # type: ignore[import-not-found]
@@ -66,8 +66,9 @@ class NiryoStatusResponse(_MessageBase):
     _type = "niryo_robot_msgs/TriggerResponse"
     _has_header = False
     _full_text = "int32 status\nstring message\n"
-    __slots__ = ["status", "message"]
-    _slot_types = ["int32", "string"]
+    # Ordre filaire genpy.Message obligatoire (correspond 1:1 à _slot_types)
+    __slots__ = ["status", "message"]  # noqa: RUF023
+    _slot_types: ClassVar[list[str]] = ["int32", "string"]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.status: int = 0
@@ -97,7 +98,7 @@ class NiryoSetIntRequest(_MessageBase):
     _has_header = False
     _full_text = "int32 value\n"
     __slots__ = ["value"]
-    _slot_types = ["int32"]
+    _slot_types: ClassVar[list[str]] = ["int32"]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.value: int = 0
@@ -134,7 +135,7 @@ class NiryoSetBoolRequest(_MessageBase):
     _has_header = False
     _full_text = "bool value\n"
     __slots__ = ["value"]
-    _slot_types = ["bool"]
+    _slot_types: ClassVar[list[str]] = ["bool"]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.value: bool = False
@@ -171,7 +172,7 @@ class NiryoTriggerRequest(_MessageBase):
     _has_header = False
     _full_text = ""
     __slots__: list[str] = []
-    _slot_types: list[str] = []
+    _slot_types: ClassVar[list[str]] = []
 
     def serialize(self, _buff: BinaryIO) -> None:
         return None
@@ -212,7 +213,8 @@ class NiryoRobotStatus(_MessageBase):
         "int8 logs_status\nstring logs_status_str\nstring logs_message\n"
         "bool out_of_bounds\nbool rpi_overheating\n"
     )
-    __slots__ = [
+    # Ordre filaire genpy.Message obligatoire (correspond 1:1 à _slot_types)
+    __slots__ = [  # noqa: RUF023
         "robot_status",
         "robot_status_str",
         "robot_message",
@@ -222,7 +224,16 @@ class NiryoRobotStatus(_MessageBase):
         "out_of_bounds",
         "rpi_overheating",
     ]
-    _slot_types = ["int8", "string", "string", "int8", "string", "string", "bool", "bool"]
+    _slot_types: ClassVar[list[str]] = [
+        "int8",
+        "string",
+        "string",
+        "int8",
+        "string",
+        "string",
+        "bool",
+        "bool",
+    ]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.robot_status: int = 0

@@ -27,7 +27,7 @@ function res = benchmark_joint_states(varargin)
     ownsConn = isempty(conn);
     if ownsConn
         conn = connect_robot('TimeoutSec', max(3.0, timeoutSec));
-        cleanupConn = onCleanup(@() conn.close()); %#ok<NASGU>
+        cleanupConn = onCleanup(@() conn.close());
     end
 
     maxSamples = ceil(durationSec * expectedRateHz * 2.5) + 100;
@@ -114,7 +114,7 @@ function res = benchmark_joint_states(varargin)
         if fid < 0
             error('benchmark_joint_states:CsvWriteFailed', 'Impossible d''ouvrir le fichier CSV : %s', csvPath);
         end
-        cleaner = onCleanup(@() fclose(fid)); %#ok<NASGU>
+        cleaner = onCleanup(@() fclose(fid));
         fprintf(fid, 'label,samples,elapsed_s,effective_rate_hz,instant_rate_hz,mean_period_ms,jitter_std_ms,p95_period_ms,min_period_ms,max_period_ms,drop_pct,pass_rate,pass_jitter\n');
         fprintf(fid, '%s,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d\n', ...
             safeLabel, count, totalElapsed, effectiveRateHz, instantRateHz, meanPeriodMs, jitterStdMs, p95PeriodMs, ...

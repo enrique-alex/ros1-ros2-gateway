@@ -18,13 +18,21 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from niryo_ros1_types import (  # noqa: E402
-    NiryoRobotStatus,
-    NiryoSetBool,
-    NiryoSetInt,
-    NiryoTrigger,
-)
+try:
+    from niryo_ros1_types import (
+        NiryoRobotStatus,
+        NiryoSetBool,
+        NiryoSetInt,
+        NiryoTrigger,
+    )
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from niryo_ros1_types import (
+        NiryoRobotStatus,
+        NiryoSetBool,
+        NiryoSetInt,
+        NiryoTrigger,
+    )
 
 COMMAND_STATUS_SUCCESS = 1
 
@@ -85,7 +93,7 @@ def _call_service(action: str, raw_arg: str | None) -> int:
         out = {"success": ok, "status": int(resp.status), "message": msg}
         print(json.dumps(out, ensure_ascii=False))
         return 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — frontière CLI JSON du worker ROS 1
         out = {"success": False, "status": -20, "message": f"Erreur appel ROS 1 ({action}): {exc}"}
         print(json.dumps(out, ensure_ascii=False))
         return 1

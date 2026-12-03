@@ -23,9 +23,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 LOG = logging.getLogger("gateway.ned_facade")
 
@@ -193,21 +194,21 @@ class NedFacadeBridgeCore:
         try:
             ok, msg = self._calibrate_fn(NIRYO_CALIBRATE_AUTO)
             return format_service_result(ok, msg)
-        except Exception as exc:  # pragma: no cover - defensive runtime guard
+        except Exception as exc:  # noqa: BLE001 — garde-fou frontière service ROS 2
             return format_service_result(False, f"Calibrate error: {exc}")
 
     def handle_learning_mode(self, enable: bool) -> tuple[bool, str]:
         try:
             ok, msg = self._learning_mode_fn(bool(enable))
             return format_service_result(ok, msg)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — garde-fou frontière service ROS 2
             return format_service_result(False, f"Learning mode error: {exc}")
 
     def handle_stop(self) -> tuple[bool, str]:
         try:
             ok, msg = self._stop_fn()
             return format_service_result(ok, msg)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — garde-fou frontière service ROS 2
             return format_service_result(False, f"Stop command error: {exc}")
 
 
@@ -224,8 +225,15 @@ def _run_ros_node() -> int:
     """Point d'entrée ROS 2 + worker ROS 1 isolé exécuté dans le conteneur RPi 4."""
     try:
         import rclpy
+        from rclpy.callback_groups import ReentrantCallbackGroup
+        from rclpy.executors import MultiThreadedExecutor
         from rclpy.node import Node
-        from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+        from rclpy.qos import (
+            DurabilityPolicy,
+            HistoryPolicy,
+            QoSProfile,
+            ReliabilityPolicy,
+        )
         from std_msgs.msg import String
         from std_srvs.srv import SetBool, Trigger
     except ImportError as exc:
@@ -236,6 +244,8 @@ def _run_ros_node() -> int:
     tracker = NedStatusTracker(stale_timeout_sec=stale_timeout)
     tracker_lock = threading.Lock()
     stop_event = threading.Event()
+    watcher_proc_lock = threading.Lock()
+    active_watcher_proc: subprocess.Popen[str] | None = None
 
     def _call_worker(action: str, arg: str | None = None, timeout_s: float = 15.0) -> tuple[bool, str]:
         cli_args = ["call-service", action] + ([arg] if arg is not None else [])
@@ -255,16 +265,20 @@ def _run_ros_node() -> int:
         return parse_worker_service_json(proc.stdout, proc.stderr, proc.returncode)
 
     def _status_watcher_loop() -> None:
+        nonlocal active_watcher_proc
         while not stop_event.is_set():
             proc: subprocess.Popen[str] | None = None
             try:
+                # stderr hérité (None) : évite tout deadlock si le tampon stderr se remplit
                 proc = subprocess.Popen(
                     _ros1_worker_cmd(["watch-status"]),
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=None,
                     text=True,
                     bufsize=1,
                 )
+                with watcher_proc_lock:
+                    active_watcher_proc = proc
                 assert proc.stdout is not None
                 for line in proc.stdout:
                     if stop_event.is_set():
@@ -279,15 +293,22 @@ def _run_ros_node() -> int:
                     if isinstance(payload, dict) and "robot_status" in payload:
                         with tracker_lock:
                             tracker.update(payload, time.monotonic())
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 — boucle superviseur résiliente
                 LOG.warning("Watcher ROS 1 /niryo_robot_status/robot_status interrompu : %s", exc)
             finally:
-                if proc is not None and proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=2.0)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
+                with watcher_proc_lock:
+                    if active_watcher_proc is proc:
+                        active_watcher_proc = None
+                if proc is not None:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=2.0)
+                    if proc.stdout is not None:
+                        proc.stdout.close()
             if not stop_event.is_set():
                 stop_event.wait(2.0)
 
@@ -305,6 +326,9 @@ def _run_ros_node() -> int:
     class NedFacadeNode(Node):
         def __init__(self) -> None:
             super().__init__("gateway_ned_facade")
+            # ReentrantCallbackGroup + MultiThreadedExecutor : /gateway/ned/stop et /status_json
+            # restent réactifs même pendant un /gateway/ned/calibrate long (jusqu'à 45 s).
+            self._cb_group = ReentrantCallbackGroup()
             status_qos = QoSProfile(
                 history=HistoryPolicy.KEEP_LAST,
                 depth=1,
@@ -312,13 +336,15 @@ def _run_ros_node() -> int:
                 durability=DurabilityPolicy.TRANSIENT_LOCAL,
             )
             self._status_pub = self.create_publisher(String, "/gateway/ned/status_json", status_qos)
-            self.create_service(Trigger, "/gateway/ned/calibrate", self._srv_calibrate)
-            self.create_service(SetBool, "/gateway/ned/learning_mode", self._srv_learning_mode)
-            self.create_service(Trigger, "/gateway/ned/stop", self._srv_stop)
-            self.create_timer(1.0, self._publish_status)
+            self.create_service(Trigger, "/gateway/ned/calibrate", self._srv_calibrate, callback_group=self._cb_group)
+            self.create_service(
+                SetBool, "/gateway/ned/learning_mode", self._srv_learning_mode, callback_group=self._cb_group
+            )
+            self.create_service(Trigger, "/gateway/ned/stop", self._srv_stop, callback_group=self._cb_group)
+            self.create_timer(1.0, self._publish_status, callback_group=self._cb_group)
             self.get_logger().info(
-                "Façade Couche 2 Niryo Ned active (ROS_MASTER_URI=%s, status_timeout=%.1fs)"
-                % (os.environ.get("ROS_MASTER_URI", "<unset>"), stale_timeout)
+                f"Façade Couche 2 Niryo Ned active (ROS_MASTER_URI={os.environ.get('ROS_MASTER_URI', '<unset>')}, "
+                f"status_timeout={stale_timeout:.1f}s)"
             )
 
         def _srv_calibrate(self, _req: Any, resp: Any) -> Any:
@@ -341,14 +367,22 @@ def _run_ros_node() -> int:
             self._status_pub.publish(msg)
 
     node = NedFacadeNode()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:
         stop_event.set()
+        with watcher_proc_lock:
+            if active_watcher_proc is not None and active_watcher_proc.poll() is None:
+                active_watcher_proc.terminate()
+        watcher_thread.join(timeout=2.5)
+        executor.shutdown()
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
     return 0
 
 

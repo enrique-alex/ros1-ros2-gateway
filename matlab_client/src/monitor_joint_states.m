@@ -30,7 +30,7 @@ function summary = monitor_joint_states(varargin)
     ownsConn = isempty(conn);
     if ownsConn
         conn = connect_robot('TimeoutSec', max(3.0, timeoutSec));
-        cleanupConn = onCleanup(@() conn.close()); %#ok<NASGU>
+        cleanupConn = onCleanup(@() conn.close());
     end
 
     useRst = (exist('importrobot', 'file') == 2 || exist('importrobot', 'file') == 6);

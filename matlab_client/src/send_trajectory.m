@@ -81,7 +81,7 @@ function report = send_trajectory(targetPositionsRad, varargin)
     end
 
     % 3. Contrôle vitesse articulaire (aligné par nom d'axe si disponible)
-    if ~isempty(conn) && isfield(conn, 'jointSub') && ~isempty(conn.jointSub)
+    if ~isempty(conn) && isfield(conn, 'jointSub') && isValidRosHandle(conn.jointSub)
         try
             curMsg = receive(conn.jointSub, 1.0);
             [qCur, matchedMask] = extractCurrentPositions(curMsg, jointNames);
@@ -124,19 +124,23 @@ function report = send_trajectory(targetPositionsRad, varargin)
 
     sent = false;
     if ~dryRun
-        reuseConnPub = ~isempty(conn) && isfield(conn, 'trajPub') && ~isempty(conn.trajPub) ...
+        if ~isempty(conn) && isfield(conn, 'node') && ~isempty(conn.node) && isa(conn.node, 'handle') && ~isvalid(conn.node)
+            error('send_trajectory:ClosedConnection', ...
+                'La connexion ROS 2 fournie (conn) a déjà été fermée.');
+        end
+        reuseConnPub = ~isempty(conn) && isfield(conn, 'trajPub') && isValidRosHandle(conn.trajPub) ...
             && isfield(conn, 'cmdTopic') && strcmp(char(conn.cmdTopic), cmdTopic);
         if reuseConnPub
             trajPub = conn.trajPub;
             send(trajPub, trajMsg);
-        elseif ~isempty(conn) && isfield(conn, 'node') && ~isempty(conn.node)
+        elseif ~isempty(conn) && isfield(conn, 'node') && isValidRosHandle(conn.node)
             % Topic explicitement différent de conn.cmdTopic -> publisher dédié sur le nœud existant
             tmpPub = ros2publisher(conn.node, cmdTopic, 'trajectory_msgs/JointTrajectory', ...
                 'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
             pause(0.25);
             send(tmpPub, trajMsg);
             pause(0.10);
-            clear tmpPub;
+            delete(tmpPub);
         else
             tmpNode = ros2node('/matlab_trajectory_sender');
             tmpPub = ros2publisher(tmpNode, cmdTopic, 'trajectory_msgs/JointTrajectory', ...
@@ -144,7 +148,8 @@ function report = send_trajectory(targetPositionsRad, varargin)
             pause(0.25); % Laisser le temps à la découverte DDS
             send(tmpPub, trajMsg);
             pause(0.15);
-            clear tmpPub tmpNode;
+            delete(tmpPub);
+            delete(tmpNode);
         end
         sent = true;
         fprintf('[send_trajectory][OK] Trajectoire publiée sur %s (durée=%.2fs) : [%s] rad\n', ...
@@ -183,4 +188,8 @@ function [qCur, mask] = extractCurrentPositions(msg, jointNames)
         qCur = rawPos(1:n);
         mask(:) = true;
     end
+end
+
+function tf = isValidRosHandle(h)
+    tf = ~isempty(h) && (~isa(h, 'handle') || isvalid(h));
 end

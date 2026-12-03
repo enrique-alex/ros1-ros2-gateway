@@ -89,7 +89,7 @@ FROM ros:jazzy-ros-base-noble AS runtime
 SHELL ["/bin/bash", "-o", "pipefail", "-o", "errexit", "-c"]
 ARG DEBIAN_FRONTEND=noninteractive
 
-# Paquets runtime strictement nécessaires (zéro g++, zéro cmake, zéro git, zéro roslisp/geneus)
+# Paquets runtime strictement nécessaires (zéro g++/build-essential, zéro git, zéro ros-one-ros-base/actionlib)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
@@ -130,6 +130,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copie uniquement des binaires compilés depuis le stage builder
 COPY --from=builder /opt/bridge_ws/install /opt/bridge_ws/install
+
+# Vérification au build qu'aucune bibliothèque partagée ROS 1 / ROS 2 ne manque dans le stage runtime
+RUN unset ROS_DISTRO ROS_VERSION \
+    && source /opt/ros/one/setup.bash \
+    && source /opt/ros/jazzy/setup.bash \
+    && source /opt/bridge_ws/install/local_setup.bash \
+    && LDD_OUT="$(ldd /opt/bridge_ws/install/ros1_bridge/lib/ros1_bridge/parameter_bridge)" \
+    && printf '%s\n' "${LDD_OUT}" \
+    && if printf '%s\n' "${LDD_OUT}" | grep -q "not found"; then \
+         echo "[ERROR] Bibliothèques partagées manquantes pour parameter_bridge dans le stage runtime !" >&2; \
+         exit 1; \
+       fi
 
 # Scripts d'entrée, configurations par défaut et nœuds façade/watchdog
 WORKDIR /opt/gateway
