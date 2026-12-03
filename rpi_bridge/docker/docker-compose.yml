@@ -5,9 +5,10 @@
 # - Plafonds RAM explicites anti-OOM (adaptés RPi 4 2 Go / 4 Go / 8 Go)
 # - Couche 2 Niryo Ned isolée derrière le profil optionnel "--profile ned"
 #
-# Lancement recommandé depuis la racine du dépôt (lit automatiquement ./.env) :
-#   docker compose -f rpi_bridge/docker/docker-compose.yml up -d
-#   docker compose -f rpi_bridge/docker/docker-compose.yml --profile ned up -d
+# Lancement recommandé depuis la racine du dépôt (--env-file .env garantit aussi
+# l'interpolation de BRIDGE_IMAGE et extra_hosts ROBOT_HOSTNAME:ROBOT_IP) :
+#   docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml up -d
+#   docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml --profile ned up -d
 # ==============================================================================
 
 x-logging: &default-logging
@@ -27,14 +28,10 @@ services:
     env_file:
       - path: ../../.env
         required: false
+    # Ne pas surcharger ici les variables issues de ../../.env (environment: écrase env_file:) ;
+    # les valeurs par défaut sans .env sont portées par Dockerfile ENV & entrypoint.sh.
     environment:
-      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
-      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
       FASTRTPS_DEFAULT_PROFILES_FILE: /config/fastdds_rpi.xml
-      RPI_IP: ${RPI_IP:-192.168.10.2}
-      WINDOWS_ETH_IP: ${WINDOWS_ETH_IP:-192.168.10.10}
-      ROS_MASTER_URI: ${ROS_MASTER_URI:-http://192.168.10.50:11311}
-      ROS_IP: ${ROS_IP:-192.168.10.2}
       BRIDGE_CONFIG_FILE: /config/bridge_topics.yaml
     volumes:
       - /dev/shm:/dev/shm
@@ -58,13 +55,7 @@ services:
       - path: ../../.env
         required: false
     environment:
-      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
-      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
       FASTRTPS_DEFAULT_PROFILES_FILE: /config/fastdds_rpi.xml
-      RPI_IP: ${RPI_IP:-192.168.10.2}
-      WINDOWS_ETH_IP: ${WINDOWS_ETH_IP:-192.168.10.10}
-      JOINT_STATES_TOPIC: ${JOINT_STATES_TOPIC:-/joint_states}
-      WATCHDOG_TIMEOUT_SEC: ${WATCHDOG_TIMEOUT_SEC:-1.5}
     volumes:
       - /dev/shm:/dev/shm
       - ../config/fastdds_rpi.xml:/config/fastdds_rpi.xml:ro
@@ -85,14 +76,7 @@ services:
       - path: ../../.env
         required: false
     environment:
-      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
-      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
       FASTRTPS_DEFAULT_PROFILES_FILE: /config/fastdds_rpi.xml
-      RPI_IP: ${RPI_IP:-192.168.10.2}
-      WINDOWS_ETH_IP: ${WINDOWS_ETH_IP:-192.168.10.10}
-      ROS_MASTER_URI: ${ROS_MASTER_URI:-http://192.168.10.50:11311}
-      ROS_IP: ${ROS_IP:-192.168.10.2}
-      NED_STATUS_TIMEOUT_SEC: ${NED_STATUS_TIMEOUT_SEC:-5.0}
     volumes:
       - /dev/shm:/dev/shm
       - ../config/fastdds_rpi.xml:/config/fastdds_rpi.xml:ro

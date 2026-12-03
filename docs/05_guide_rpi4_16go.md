@@ -89,13 +89,13 @@ cp .env.example .env
 nano .env
 
 # Télécharger l'image ARM64 pré-compilée (ZERO colcon sur la Pi !)
-docker compose -f rpi_bridge/docker/docker-compose.yml pull
+docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml pull
 
-# Mode 100 % générique (Couche 1 + Watchdog ; lit automatiquement ./.env)
-docker compose -f rpi_bridge/docker/docker-compose.yml up -d
+# Mode 100 % générique (Couche 1 + Watchdog ; --env-file .env interpole aussi extra_hosts & image)
+docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml up -d
 
 # Mode avec façade optionnelle Niryo Ned (Couche 1 + Couche 2 + Watchdog)
-docker compose -f rpi_bridge/docker/docker-compose.yml --profile ned up -d
+docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml --profile ned up -d
 
 # Contrôle complet (bridge, topics, Watchdog, CPU/RAM, espace SD libre)
 bash rpi_bridge/scripts/healthcheck.sh

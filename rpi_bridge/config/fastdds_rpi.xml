@@ -36,7 +36,7 @@
                         <sec>6</sec>
                     </leaseDuration>
                     <leaseAnnouncement>
-                        <sec>2</sec>
+                        <sec>1</sec>
                     </leaseAnnouncement>
                 </discovery_config>
                 <initialPeersList>

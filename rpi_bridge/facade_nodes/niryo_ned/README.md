@@ -1,6 +1,6 @@
 # Couche 2 (optionnelle) — Façade Niryo Ned
 
-Ce dossier implémente la **Couche 2 optionnelle** de la passerelle. Elle n'est démarrée que si le profil Docker Compose `ned` est activé (`docker compose -f rpi_bridge/docker/docker-compose.yml --profile ned up -d`).
+Ce dossier implémente la **Couche 2 optionnelle** de la passerelle. Elle n'est démarrée que si le profil Docker Compose `ned` est activé (`docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml --profile ned up -d`).
 
 ## Objectif architectural
 

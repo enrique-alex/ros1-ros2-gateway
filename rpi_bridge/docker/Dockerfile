@@ -42,16 +42,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Dépôt APT ROS One (Université de Bielefeld — binaires natifs arm64 & amd64 sur Noble)
+# Liste ROS One alignée 1:1 avec le stage runtime (zéro ros-one-ros-base/roslisp/actionlib
+# -> mêmes bibliothèques partagées entre builder et runtime, build plus rapide et plus léger)
 RUN mkdir -p /etc/apt/keyrings \
     && curl -fsSL https://ros.packages.techfak.net/gpg.key -o /etc/apt/keyrings/ros-one-keyring.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/ros-one-keyring.gpg] https://ros.packages.techfak.net noble main" \
        > /etc/apt/sources.list.d/ros-one.list \
     && apt-get update && apt-get install -y --no-install-recommends \
-    ros-one-actionlib \
     ros-one-common-msgs \
     ros-one-control-msgs \
-    ros-one-ros-base \
+    ros-one-roscpp \
+    ros-one-roslaunch \
+    ros-one-rosmaster \
+    ros-one-rosmsg \
     ros-one-rosparam \
+    ros-one-rospy \
+    ros-one-rosservice \
     ros-one-rostopic \
     ros-one-sensor-msgs \
     ros-one-std-srvs \
@@ -68,7 +74,7 @@ RUN mkdir -p src \
     && rm -f /tmp/ros1_bridge_jazzy_roso.patch
 
 # 4. Compilation C++17 Release (Jazzy rclcpp exige C++17 ; zéro masquage d'erreur)
-RUN unset ROS_DISTRO \
+RUN unset ROS_DISTRO ROS_VERSION \
     && source /opt/ros/one/setup.bash \
     && source /opt/ros/jazzy/setup.bash \
     && MAKEFLAGS="-j${PARALLEL_WORKERS}" colcon build \
@@ -78,8 +84,8 @@ RUN unset ROS_DISTRO \
     && test -x /opt/bridge_ws/install/ros1_bridge/lib/ros1_bridge/parameter_bridge
 
 # 5. Allègement des symboles ELF uniquement (étape séparée pour ne jamais masquer un échec colcon)
-RUN find /opt/bridge_ws/install/ros1_bridge/lib -type f -executable \
-      ! -name "ros1_bridge_generate_factories" -exec strip --strip-unneeded {} + || true
+RUN find /opt/bridge_ws/install/ros1_bridge/lib -type f \( -executable -o -name "*.so*" \) \
+      ! -name "ros1_bridge_generate_factories" ! -name "*.py" -exec strip --strip-unneeded {} + || true
 
 # ------------------------------------------------------------------------------
 # STAGE 2 : Runtime allégé (cible Raspberry Pi 4, microSD 16 Go)

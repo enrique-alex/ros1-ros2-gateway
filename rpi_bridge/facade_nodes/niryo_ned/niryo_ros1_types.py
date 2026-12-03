@@ -14,7 +14,7 @@ Les sommes MD5 et schémas binaires ont été vérifiés directement sur
 from __future__ import annotations
 
 import struct
-from typing import Any, BinaryIO, ClassVar
+from typing import Any, BinaryIO, ClassVar, Self
 
 try:
     import genpy  # type: ignore[import-not-found]
@@ -31,7 +31,7 @@ except ImportError:  # Hors conteneur ROS 1 (tests unitaires Windows/CI)
             if args:
                 if len(args) != len(self.__slots__):
                     raise TypeError(f"expected {len(self.__slots__)} args, got {len(args)}")
-                for slot, val in zip(self.__slots__, args):
+                for slot, val in zip(self.__slots__, args, strict=True):
                     setattr(self, slot, val)
             else:
                 for k, v in kwargs.items():
@@ -88,8 +88,11 @@ class NiryoStatusResponse(_MessageBase):
         self.message, _ = _unpack_string(mv, 4)
         return self
 
-    serialize_numpy = serialize
-    deserialize_numpy = deserialize
+    def serialize_numpy(self, buff: BinaryIO, _numpy: Any) -> None:
+        self.serialize(buff)
+
+    def deserialize_numpy(self, data: bytes, _numpy: Any) -> Self:
+        return self.deserialize(data)
 
 
 class NiryoSetIntRequest(_MessageBase):
@@ -114,8 +117,11 @@ class NiryoSetIntRequest(_MessageBase):
         (self.value,) = struct.unpack_from("<i", data, 0)
         return self
 
-    serialize_numpy = serialize
-    deserialize_numpy = deserialize
+    def serialize_numpy(self, buff: BinaryIO, _numpy: Any) -> None:
+        self.serialize(buff)
+
+    def deserialize_numpy(self, data: bytes, _numpy: Any) -> Self:
+        return self.deserialize(data)
 
 
 class NiryoSetIntResponse(NiryoStatusResponse):
@@ -151,8 +157,11 @@ class NiryoSetBoolRequest(_MessageBase):
         self.value = bool(struct.unpack_from("<B", data, 0)[0])
         return self
 
-    serialize_numpy = serialize
-    deserialize_numpy = deserialize
+    def serialize_numpy(self, buff: BinaryIO, _numpy: Any) -> None:
+        self.serialize(buff)
+
+    def deserialize_numpy(self, data: bytes, _numpy: Any) -> Self:
+        return self.deserialize(data)
 
 
 class NiryoSetBoolResponse(NiryoStatusResponse):
@@ -180,8 +189,11 @@ class NiryoTriggerRequest(_MessageBase):
     def deserialize(self, _data: bytes) -> NiryoTriggerRequest:
         return self
 
-    serialize_numpy = serialize
-    deserialize_numpy = deserialize
+    def serialize_numpy(self, buff: BinaryIO, _numpy: Any) -> None:
+        self.serialize(buff)
+
+    def deserialize_numpy(self, data: bytes, _numpy: Any) -> Self:
+        return self.deserialize(data)
 
 
 class NiryoTriggerResponse(NiryoStatusResponse):
@@ -277,5 +289,8 @@ class NiryoRobotStatus(_MessageBase):
         self.rpi_overheating = bool(overheat)
         return self
 
-    serialize_numpy = serialize
-    deserialize_numpy = deserialize
+    def serialize_numpy(self, buff: BinaryIO, _numpy: Any) -> None:
+        self.serialize(buff)
+
+    def deserialize_numpy(self, data: bytes, _numpy: Any) -> Self:
+        return self.deserialize(data)

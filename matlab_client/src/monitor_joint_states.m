@@ -31,6 +31,9 @@ function summary = monitor_joint_states(varargin)
     if ownsConn
         conn = connect_robot('TimeoutSec', max(3.0, timeoutSec));
         cleanupConn = onCleanup(@() conn.close());
+    elseif ~isfield(conn, 'jointSub') || isempty(conn.jointSub) || (isa(conn.jointSub, 'handle') && ~isvalid(conn.jointSub))
+        error('monitor_joint_states:ClosedConnection', ...
+            'La connexion ROS 2 fournie (conn) est invalide ou a déjà été fermée.');
     end
 
     useRst = (exist('importrobot', 'file') == 2 || exist('importrobot', 'file') == 6);
@@ -115,6 +118,10 @@ function summary = monitor_joint_states(varargin)
         try
             msg = receive(conn.jointSub, timeoutSec);
         catch
+            if isa(conn.jointSub, 'handle') && ~isvalid(conn.jointSub)
+                error('monitor_joint_states:ClosedConnection', ...
+                    'La connexion ROS 2 (conn.jointSub) a été fermée pendant la supervision.');
+            end
             warning('monitor_joint_states:Timeout', 'Aucun /joint_states reçu depuis %.1fs.', timeoutSec);
             continue;
         end

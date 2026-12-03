@@ -155,7 +155,9 @@ class NedStatusTracker:
         if age > self.stale_timeout_sec:
             return normalize_robot_status(
                 robot_status=0,
-                robot_message=f"Flux /niryo_robot_status/robot_status expiré ({age:.1f}s > {self.stale_timeout_sec:.1f}s)",
+                robot_message=(
+                    f"Flux /niryo_robot_status/robot_status expiré ({age:.1f}s > {self.stale_timeout_sec:.1f}s)"
+                ),
                 out_of_bounds=bool(self._last_raw.get("out_of_bounds", False)),
                 rpi_overheating=bool(self._last_raw.get("rpi_overheating", False)),
                 now=unix_now,
@@ -189,13 +191,20 @@ class NedFacadeBridgeCore:
         self._calibrate_fn = calibrate_fn
         self._learning_mode_fn = learning_mode_fn
         self._stop_fn = stop_fn
+        self._calibrate_lock = threading.Lock()
 
     def handle_calibrate_auto(self) -> tuple[bool, str]:
+        # Sérialisation non-bloquante : évite deux calibrations simultanées sur le bras
+        # et empêche la saturation des 4 threads du MultiThreadedExecutor (garde /stop libre).
+        if not self._calibrate_lock.acquire(blocking=False):
+            return format_service_result(False, "Calibration déjà en cours")
         try:
             ok, msg = self._calibrate_fn(NIRYO_CALIBRATE_AUTO)
             return format_service_result(ok, msg)
         except Exception as exc:  # noqa: BLE001 — garde-fou frontière service ROS 2
             return format_service_result(False, f"Calibrate error: {exc}")
+        finally:
+            self._calibrate_lock.release()
 
     def handle_learning_mode(self, enable: bool) -> tuple[bool, str]:
         try:
@@ -225,6 +234,7 @@ def _run_ros_node() -> int:
     """Point d'entrée ROS 2 + worker ROS 1 isolé exécuté dans le conteneur RPi 4."""
     try:
         import rclpy
+        import rclpy.executors as rclpy_executors
         from rclpy.callback_groups import ReentrantCallbackGroup
         from rclpy.executors import MultiThreadedExecutor
         from rclpy.node import Node
@@ -239,6 +249,13 @@ def _run_ros_node() -> int:
     except ImportError as exc:
         LOG.error("rclpy introuvable (%s). Exécuter dans le conteneur ROS 2 Jazzy.", exc)
         return 1
+
+    external_shutdown_exc = getattr(rclpy_executors, "ExternalShutdownException", None)
+    shutdown_exceptions: tuple[type[BaseException], ...] = (
+        (KeyboardInterrupt, external_shutdown_exc)
+        if isinstance(external_shutdown_exc, type) and issubclass(external_shutdown_exc, BaseException)
+        else (KeyboardInterrupt,)
+    )
 
     stale_timeout = float(os.environ.get("NED_STATUS_TIMEOUT_SEC", "5.0"))
     tracker = NedStatusTracker(stale_timeout_sec=stale_timeout)
@@ -278,6 +295,8 @@ def _run_ros_node() -> int:
                     bufsize=1,
                 )
                 with watcher_proc_lock:
+                    if stop_event.is_set():
+                        break
                     active_watcher_proc = proc
                 assert proc.stdout is not None
                 for line in proc.stdout:
@@ -317,9 +336,6 @@ def _run_ros_node() -> int:
         learning_mode_fn=lambda state: _call_worker("learning_mode", "true" if state else "false", timeout_s=10.0),
         stop_fn=lambda: _call_worker("stop", None, timeout_s=5.0),
     )
-
-    watcher_thread = threading.Thread(target=_status_watcher_loop, name="ned-ros1-status-watcher", daemon=True)
-    watcher_thread.start()
 
     rclpy.init()
 
@@ -366,21 +382,28 @@ def _run_ros_node() -> int:
             msg.data = status.to_json()
             self._status_pub.publish(msg)
 
-    node = NedFacadeNode()
-    executor = MultiThreadedExecutor(num_threads=4)
-    executor.add_node(node)
+    node: NedFacadeNode | None = None
+    executor: MultiThreadedExecutor | None = None
+    watcher_thread = threading.Thread(target=_status_watcher_loop, name="ned-ros1-status-watcher", daemon=True)
     try:
+        node = NedFacadeNode()
+        executor = MultiThreadedExecutor(num_threads=4)
+        executor.add_node(node)
+        watcher_thread.start()
         executor.spin()
-    except KeyboardInterrupt:
+    except shutdown_exceptions:
         pass
     finally:
         stop_event.set()
         with watcher_proc_lock:
             if active_watcher_proc is not None and active_watcher_proc.poll() is None:
                 active_watcher_proc.terminate()
-        watcher_thread.join(timeout=2.5)
-        executor.shutdown()
-        node.destroy_node()
+        if watcher_thread.is_alive():
+            watcher_thread.join(timeout=2.5)
+        if executor is not None:
+            executor.shutdown()
+        if node is not None:
+            node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
     return 0

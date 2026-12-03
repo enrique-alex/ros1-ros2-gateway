@@ -37,7 +37,7 @@ class GenericArmKinematicsSim:
         name_to_idx = {n: i for i, n in enumerate(self.joint_names)}
         next_target = list(self.positions)
         if names:
-            for name, val in zip(names, target_positions):
+            for name, val in zip(names, target_positions, strict=True):
                 if name in name_to_idx:
                     next_target[name_to_idx[name]] = float(val)
         elif len(target_positions) == len(self.joint_names):
@@ -63,8 +63,8 @@ class GenericArmKinematicsSim:
         smooth = 0.5 * (1.0 - math.cos(math.pi * alpha))
         dsmooth = (0.5 * math.pi / self._move_duration) * math.sin(math.pi * alpha) if alpha < 1.0 else 0.0
 
-        self.positions = [s + smooth * (t - s) for s, t in zip(self._start_pos, self._target)]
-        self.velocities = [dsmooth * (t - s) for s, t in zip(self._start_pos, self._target)]
+        self.positions = [s + smooth * (t - s) for s, t in zip(self._start_pos, self._target, strict=True)]
+        self.velocities = [dsmooth * (t - s) for s, t in zip(self._start_pos, self._target, strict=True)]
         return list(self.positions), list(self.velocities)
 
 

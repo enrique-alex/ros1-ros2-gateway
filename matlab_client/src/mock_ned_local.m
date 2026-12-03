@@ -31,16 +31,13 @@ function sim = mock_ned_local(varargin)
     end
 
     jointNames = {'joint_1'; 'joint_2'; 'joint_3'; 'joint_4'; 'joint_5'; 'joint_6'};
-    node = ros2node(nodeName);
-
-    jointPub = ros2publisher(node, '/joint_states', 'sensor_msgs/JointState', ...
-        'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 10);
-
-    tfPub = ros2publisher(node, '/tf', 'tf2_msgs/TFMessage', ...
-        'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 20);
-
-    tfStaticPub = ros2publisher(node, '/tf_static', 'tf2_msgs/TFMessage', ...
-        'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 10);
+    node = [];
+    jointPub = [];
+    tfPub = [];
+    tfStaticPub = [];
+    subNed = [];
+    subGen = [];
+    pubTimer = [];
 
     % État interne partagé entre callbacks et timer
     state = struct();
@@ -55,44 +52,60 @@ function sim = mock_ned_local(varargin)
     state.tickCount = 0;
     state.stopped = false;
 
-    % Publier une transformée statique world -> base_link (Transient Local)
-    staticTfMsg = ros2message('tf2_msgs/TFMessage');
-    ts = ros2message('geometry_msgs/TransformStamped');
-    ts.header.frame_id = 'world';
-    ts.child_frame_id = 'base_link';
-    ts.transform.rotation.w = 1.0;
-    staticTfMsg.transforms = ts;
-    send(tfStaticPub, staticTfMsg);
+    try
+        node = ros2node(nodeName);
 
-    % Abonnements trajectoire (Niryo Ned + topic générique)
-    subNed = ros2subscriber(node, '/niryo_robot_follow_joint_trajectory_controller/command', ...
-        'trajectory_msgs/JointTrajectory', @onTrajectoryCmd, ...
-        'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
-    subGen = ros2subscriber(node, '/joint_trajectory_controller/command', ...
-        'trajectory_msgs/JointTrajectory', @onTrajectoryCmd, ...
-        'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
+        jointPub = ros2publisher(node, '/joint_states', 'sensor_msgs/JointState', ...
+            'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 10);
 
-    jsMsg = ros2message('sensor_msgs/JointState');
-    jsMsg.name = jointNames;
-    jsMsg.effort = zeros(6, 1);
+        tfPub = ros2publisher(node, '/tf', 'tf2_msgs/TFMessage', ...
+            'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 20);
 
-    dynTfMsg = ros2message('tf2_msgs/TFMessage');
-    dynTs = ros2message('geometry_msgs/TransformStamped');
-    dynTs.header.frame_id = 'base_link';
-    dynTs.child_frame_id = 'shoulder_link';
-    dynTs.transform.translation.z = 0.1065;
-    dynTs.transform.rotation.w = 1.0;
-    dynTfMsg.transforms = dynTs;
+        tfStaticPub = ros2publisher(node, '/tf_static', 'tf2_msgs/TFMessage', ...
+            'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 10);
 
-    period = round(1.0 / rateHz, 4);
-    pubTimer = timer( ...
-        'Name', 'MockNedLocalTimer', ...
-        'ExecutionMode', 'fixedRate', ...
-        'BusyMode', 'drop', ...
-        'Period', max(0.005, period), ...
-        'TimerFcn', @onTimerTick, ...
-        'ErrorFcn', @(~, evt) fprintf(2, '[mock_ned_local][TimerError] %s\n', evt.Data.message));
-    start(pubTimer);
+        % Publier une transformée statique world -> base_link (Transient Local)
+        staticTfMsg = ros2message('tf2_msgs/TFMessage');
+        ts = ros2message('geometry_msgs/TransformStamped');
+        ts.header.frame_id = 'world';
+        ts.child_frame_id = 'base_link';
+        ts.transform.rotation.w = 1.0;
+        staticTfMsg.transforms = ts;
+        send(tfStaticPub, staticTfMsg);
+
+        % Abonnements trajectoire (Niryo Ned + topic générique)
+        subNed = ros2subscriber(node, '/niryo_robot_follow_joint_trajectory_controller/command', ...
+            'trajectory_msgs/JointTrajectory', @onTrajectoryCmd, ...
+            'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
+        subGen = ros2subscriber(node, '/joint_trajectory_controller/command', ...
+            'trajectory_msgs/JointTrajectory', @onTrajectoryCmd, ...
+            'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
+
+        jsMsg = ros2message('sensor_msgs/JointState');
+        jsMsg.name = jointNames;
+        jsMsg.effort = zeros(6, 1);
+
+        dynTfMsg = ros2message('tf2_msgs/TFMessage');
+        dynTs = ros2message('geometry_msgs/TransformStamped');
+        dynTs.header.frame_id = 'base_link';
+        dynTs.child_frame_id = 'shoulder_link';
+        dynTs.transform.translation.z = 0.1065;
+        dynTs.transform.rotation.w = 1.0;
+        dynTfMsg.transforms = dynTs;
+
+        period = round(1.0 / rateHz, 4);
+        pubTimer = timer( ...
+            'Name', 'MockNedLocalTimer', ...
+            'ExecutionMode', 'fixedRate', ...
+            'BusyMode', 'drop', ...
+            'Period', max(0.005, period), ...
+            'TimerFcn', @onTimerTick, ...
+            'ErrorFcn', @(~, evt) fprintf(2, '[mock_ned_local][TimerError] %s\n', evt.Data.message));
+        start(pubTimer);
+    catch initEx
+        releaseResources();
+        rethrow(initEx);
+    end
 
     fprintf('[mock_ned_local] Démarré sur ROS_DOMAIN_ID=%s à %.1f Hz (/joint_states, /tf, /tf_static).\n', ...
         getenv('ROS_DOMAIN_ID'), rateHz);
@@ -182,11 +195,7 @@ function sim = mock_ned_local(varargin)
         end
     end
 
-    function stopMock()
-        if state.stopped
-            return;
-        end
-        state.stopped = true;
+    function releaseResources()
         if ~isempty(pubTimer) && isvalid(pubTimer)
             stop(pubTimer);
             delete(pubTimer);
@@ -204,6 +213,14 @@ function sim = mock_ned_local(varargin)
         tfPub = [];
         tfStaticPub = [];
         node = [];
+    end
+
+    function stopMock()
+        if state.stopped
+            return;
+        end
+        state.stopped = true;
+        releaseResources();
         fprintf('[mock_ned_local] Arrêté proprement.\n');
     end
 end

@@ -29,80 +29,90 @@ function conn = connect_robot(varargin)
 
     fprintf('[connect_robot] Création nœud %s (ROS_DOMAIN_ID=%s, RMW=%s)...\n', ...
         nodeName, getenv('ROS_DOMAIN_ID'), getenv('RMW_IMPLEMENTATION'));
-    node = ros2node(nodeName);
-
-    % Abonnement avec QoS alignée sur bridge_topics.yaml (Reliable / Volatile / KeepLast 10)
-    jointSub = ros2subscriber(node, jointTopic, 'sensor_msgs/JointState', ...
-        'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 10);
-
-    % Abonnement optionnel /tf_static (Transient Local impératif)
-    tfStaticSub = ros2subscriber(node, '/tf_static', 'tf2_msgs/TFMessage', ...
-        'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 10);
-
-    % Abonnements Watchdog passerelle (REQ-SAFE-02)
-    watchdogSub = ros2subscriber(node, '/gateway/watchdog_state', 'std_msgs/String', ...
-        'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 1);
-    gwHbSub = ros2subscriber(node, '/gateway/heartbeat', 'std_msgs/Header', ...
-        'Reliability', 'besteffort', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
-
-    % Publisher commande trajectoire (Reliable)
-    trajPub = ros2publisher(node, cmdTopic, 'trajectory_msgs/JointTrajectory', ...
-        'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
-
-    fprintf('[connect_robot] Attente premier message %s (timeout=%.1fs)...\n', jointTopic, timeoutSec);
-    try
-        firstMsg = receive(jointSub, timeoutSec);
-    catch ex
-        topics = ros2('topic', 'list');
-        fprintf(2, '[connect_robot][ERROR] Aucun message reçu sur %s en %.1fs.\n', jointTopic, timeoutSec);
-        fprintf(2, '  Topics visibles (%d) : %s\n', numel(topics), strjoin(topics', ', '));
-        fprintf(2, '  Causes probables : QoS incompatible (BestEffort vs Reliable), pare-feu Windows, ou FASTRTPS_DEFAULT_PROFILES_FILE absent.\n');
-        safeDeleteHandle(jointSub);
-        safeDeleteHandle(tfStaticSub);
-        safeDeleteHandle(watchdogSub);
-        safeDeleteHandle(gwHbSub);
-        safeDeleteHandle(trajPub);
-        safeDeleteHandle(node);
-        rethrow(ex);
-    end
-
-    jointNames = firstMsg.name;
-    fprintf('[connect_robot][OK] Connecté ! %d articulations détectées : %s\n', ...
-        numel(jointNames), strjoin(jointNames', ', '));
-
-    % Lecture non-bloquante de /tf_static (TransientLocal arrive dès la création du subscriber)
-    lastTfStatic = tfStaticSub.LatestMessage;
-    if isempty(lastTfStatic)
-        try
-            lastTfStatic = receive(tfStaticSub, min(1.5, timeoutSec));
-        catch
-            lastTfStatic = tfStaticSub.LatestMessage;
-        end
-    end
-
-    % Heartbeat MATLAB -> RPi Watchdog (/gateway/matlab_heartbeat, BestEffort)
+    node = [];
+    jointSub = [];
+    tfStaticSub = [];
+    watchdogSub = [];
+    gwHbSub = [];
+    trajPub = [];
     hbPub = [];
     hbTimer = [];
     hbT0 = tic;
     isClosed = false;
-    if enableHb
-        staleHb = timerfind('Name', 'MatlabGatewayHeartbeatTimer');
-        if ~isempty(staleHb)
-            stop(staleHb);
-            delete(staleHb);
-        end
-        hbPub = ros2publisher(node, '/gateway/matlab_heartbeat', 'std_msgs/Header', ...
+
+    try
+        node = ros2node(nodeName);
+
+        % Abonnement avec QoS alignée sur bridge_topics.yaml (Reliable / Volatile / KeepLast 10)
+        jointSub = ros2subscriber(node, jointTopic, 'sensor_msgs/JointState', ...
+            'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 10);
+
+        % Abonnement optionnel /tf_static (Transient Local impératif)
+        tfStaticSub = ros2subscriber(node, '/tf_static', 'tf2_msgs/TFMessage', ...
+            'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 10);
+
+        % Abonnements Watchdog passerelle (REQ-SAFE-02)
+        watchdogSub = ros2subscriber(node, '/gateway/watchdog_state', 'std_msgs/String', ...
+            'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 1);
+        gwHbSub = ros2subscriber(node, '/gateway/heartbeat', 'std_msgs/Header', ...
             'Reliability', 'besteffort', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
-        hbMsg = ros2message('std_msgs/Header');
-        hbMsg.frame_id = 'matlab_client';
-        hbTimer = timer( ...
-            'Name', 'MatlabGatewayHeartbeatTimer', ...
-            'ExecutionMode', 'fixedRate', ...
-            'BusyMode', 'drop', ...
-            'Period', max(0.05, round(1.0 / hbHz, 4)), ...
-            'TimerFcn', @onHeartbeatTick, ...
-            'ErrorFcn', @(~, evt) fprintf(2, '[connect_robot][HeartbeatError] %s\n', evt.Data.message));
-        start(hbTimer);
+
+        % Publisher commande trajectoire (Reliable)
+        trajPub = ros2publisher(node, cmdTopic, 'trajectory_msgs/JointTrajectory', ...
+            'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
+
+        fprintf('[connect_robot] Attente premier message %s (timeout=%.1fs)...\n', jointTopic, timeoutSec);
+        try
+            firstMsg = receive(jointSub, timeoutSec);
+        catch ex
+            try
+                topics = ros2('topic', 'list');
+            catch
+                topics = {};
+            end
+            fprintf(2, '[connect_robot][ERROR] Aucun message reçu sur %s en %.1fs.\n', jointTopic, timeoutSec);
+            fprintf(2, '  Topics visibles (%d) : %s\n', numel(topics), strjoin(topics', ', '));
+            fprintf(2, '  Causes probables : QoS incompatible (BestEffort vs Reliable), pare-feu Windows, ou FASTRTPS_DEFAULT_PROFILES_FILE absent.\n');
+            rethrow(ex);
+        end
+
+        jointNames = firstMsg.name;
+        fprintf('[connect_robot][OK] Connecté ! %d articulations détectées : %s\n', ...
+            numel(jointNames), strjoin(jointNames', ', '));
+
+        % Lecture non-bloquante de /tf_static (TransientLocal arrive dès la création du subscriber)
+        lastTfStatic = tfStaticSub.LatestMessage;
+        if isempty(lastTfStatic)
+            try
+                lastTfStatic = receive(tfStaticSub, min(1.5, timeoutSec));
+            catch
+                lastTfStatic = tfStaticSub.LatestMessage;
+            end
+        end
+
+        % Heartbeat MATLAB -> RPi Watchdog (/gateway/matlab_heartbeat, BestEffort)
+        if enableHb
+            staleHb = timerfind('Name', 'MatlabGatewayHeartbeatTimer');
+            if ~isempty(staleHb)
+                stop(staleHb);
+                delete(staleHb);
+            end
+            hbPub = ros2publisher(node, '/gateway/matlab_heartbeat', 'std_msgs/Header', ...
+                'Reliability', 'besteffort', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
+            hbMsg = ros2message('std_msgs/Header');
+            hbMsg.frame_id = 'matlab_client';
+            hbTimer = timer( ...
+                'Name', 'MatlabGatewayHeartbeatTimer', ...
+                'ExecutionMode', 'fixedRate', ...
+                'BusyMode', 'drop', ...
+                'Period', max(0.05, round(1.0 / hbHz, 4)), ...
+                'TimerFcn', @onHeartbeatTick, ...
+                'ErrorFcn', @(~, evt) fprintf(2, '[connect_robot][HeartbeatError] %s\n', evt.Data.message));
+            start(hbTimer);
+        end
+    catch initEx
+        releaseResources();
+        rethrow(initEx);
     end
 
     conn = struct();
@@ -156,11 +166,7 @@ function conn = connect_robot(varargin)
         end
     end
 
-    function closeConnection()
-        if isClosed
-            return;
-        end
-        isClosed = true;
+    function releaseResources()
         if ~isempty(hbTimer) && isvalid(hbTimer)
             stop(hbTimer);
             delete(hbTimer);
@@ -180,6 +186,14 @@ function conn = connect_robot(varargin)
         hbPub = [];
         trajPub = [];
         node = [];
+    end
+
+    function closeConnection()
+        if isClosed
+            return;
+        end
+        isClosed = true;
+        releaseResources();
         fprintf('[connect_robot] Connexion ROS 2 fermée proprement.\n');
     end
 end

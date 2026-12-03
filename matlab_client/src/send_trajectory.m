@@ -24,6 +24,7 @@ function report = send_trajectory(targetPositionsRad, varargin)
     addParameter(p, 'CmdTopic', defaultCmdTopic, @(x) (ischar(x) || isstring(x)) && strlength(string(x)) > 0);
     addParameter(p, 'JointNames', defaultJointNames, @(x) (iscellstr(x) || isstring(x)) && ~isempty(x));
     addParameter(p, 'JointLimitsRad', [], @(x) isempty(x) || (isnumeric(x) && isreal(x) && size(x, 2) == 2 && all(isfinite(x(:)))));
+    addParameter(p, 'DiscoveryWaitSec', 1.3, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x >= 0);
     addParameter(p, 'DryRun', false, @(x) islogical(x) || isnumeric(x));
     parse(p, targetPositionsRad, varargin{:});
 
@@ -36,6 +37,7 @@ function report = send_trajectory(targetPositionsRad, varargin)
     cmdTopic = char(p.Results.CmdTopic);
     jointNames = cellstr(string(p.Results.JointNames(:)));
     customLimits = p.Results.JointLimitsRad;
+    discoveryWaitSec = double(p.Results.DiscoveryWaitSec);
     dryRun = logical(p.Results.DryRun);
 
     nJoints = numel(jointNames);
@@ -70,6 +72,12 @@ function report = send_trajectory(targetPositionsRad, varargin)
         end
         limitsLowRad  = double(customLimits(:, 1)) + marginRad;
         limitsHighRad = double(customLimits(:, 2)) - marginRad;
+    end
+
+    if any(limitsLowRad >= limitsHighRad)
+        error('send_trajectory:InvalidMargin', ...
+            'SafetyMarginDeg (%.2f deg) est trop grand par rapport à la course articulaire.', ...
+            rad2deg(marginRad));
     end
 
     for i = 1:nJoints
@@ -137,19 +145,22 @@ function report = send_trajectory(targetPositionsRad, varargin)
             % Topic explicitement différent de conn.cmdTopic -> publisher dédié sur le nœud existant
             tmpPub = ros2publisher(conn.node, cmdTopic, 'trajectory_msgs/JointTrajectory', ...
                 'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
-            pause(0.25);
-            send(tmpPub, trajMsg);
-            pause(0.10);
-            delete(tmpPub);
-        else
-            tmpNode = ros2node('/matlab_trajectory_sender');
-            tmpPub = ros2publisher(tmpNode, cmdTopic, 'trajectory_msgs/JointTrajectory', ...
-                'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
-            pause(0.25); % Laisser le temps à la découverte DDS
+            pubGuard = onCleanup(@() safeDeleteHandle(tmpPub));
+            pause(min(0.5, discoveryWaitSec));
             send(tmpPub, trajMsg);
             pause(0.15);
-            delete(tmpPub);
-            delete(tmpNode);
+            clear pubGuard;
+        else
+            tmpNode = ros2node('/matlab_trajectory_sender');
+            nodeGuard = onCleanup(@() safeDeleteHandle(tmpNode));
+            tmpPub = ros2publisher(tmpNode, cmdTopic, 'trajectory_msgs/JointTrajectory', ...
+                'Reliability', 'reliable', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
+            pubGuard = onCleanup(@() safeDeleteHandle(tmpPub));
+            % Attendre le cycle SPDP/SEDP Unicast (> leaseAnnouncement=1s) avant d'émettre
+            pause(discoveryWaitSec);
+            send(tmpPub, trajMsg);
+            pause(0.20);
+            clear pubGuard nodeGuard;
         end
         sent = true;
         fprintf('[send_trajectory][OK] Trajectoire publiée sur %s (durée=%.2fs) : [%s] rad\n', ...
@@ -192,4 +203,10 @@ end
 
 function tf = isValidRosHandle(h)
     tf = ~isempty(h) && (~isa(h, 'handle') || isvalid(h));
+end
+
+function safeDeleteHandle(h)
+    if ~isempty(h) && isa(h, 'handle') && isvalid(h)
+        delete(h);
+    end
 end

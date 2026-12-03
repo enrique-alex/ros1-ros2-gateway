@@ -14,12 +14,12 @@ import os
 import sys
 import time
 from dataclasses import asdict, dataclass
-from enum import Enum
+from enum import StrEnum
 
 LOG = logging.getLogger("gateway.watchdog")
 
 
-class WatchdogState(str, Enum):
+class WatchdogState(StrEnum):
     INIT = "INIT"
     OK = "OK"
     DEGRADED = "DEGRADED"
@@ -114,6 +114,7 @@ class WatchdogStateMachine:
 def _run_ros_node() -> int:
     try:
         import rclpy
+        import rclpy.executors as rclpy_executors
         from rclpy.node import Node
         from rclpy.qos import (
             DurabilityPolicy,
@@ -126,6 +127,13 @@ def _run_ros_node() -> int:
     except ImportError as exc:
         LOG.error("rclpy introuvable (%s). Exécuter dans le conteneur ROS 2 Jazzy.", exc)
         return 1
+
+    external_shutdown_exc = getattr(rclpy_executors, "ExternalShutdownException", None)
+    shutdown_exceptions: tuple[type[BaseException], ...] = (
+        (KeyboardInterrupt, external_shutdown_exc)
+        if isinstance(external_shutdown_exc, type) and issubclass(external_shutdown_exc, BaseException)
+        else (KeyboardInterrupt,)
+    )
 
     timeout_sec = float(os.environ.get("WATCHDOG_TIMEOUT_SEC", "1.5"))
     joint_topic = os.environ.get("JOINT_STATES_TOPIC", "/joint_states")
@@ -198,11 +206,12 @@ def _run_ros_node() -> int:
     node = NetworkWatchdogNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except shutdown_exceptions:
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
     return 0
 
 

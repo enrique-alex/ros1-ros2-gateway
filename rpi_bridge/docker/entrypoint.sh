@@ -5,18 +5,29 @@ MODE="${1:-bridge}"
 BRIDGE_CONFIG_FILE="${BRIDGE_CONFIG_FILE:-/opt/gateway/config/bridge_topics.yaml}"
 MASTER_WAIT_SEC="${ROS_MASTER_WAIT_SEC:-30}"
 
+strip_ros2_paths() {
+  local var_name="$1"
+  local current="${!var_name:-}"
+  if [ -z "${current}" ]; then
+    return 0
+  fi
+  local cleaned
+  cleaned=$(printf '%s' "${current}" | tr ':' '\n' | grep -vE '^($|/opt/ros/jazzy|/opt/bridge_ws)' | paste -sd ':' - || true)
+  if [ -n "${cleaned}" ]; then
+    export "${var_name}=${cleaned}"
+  else
+    unset "${var_name}"
+  fi
+}
+
 source_ros1_only() {
   set +u
-  # Garantir l'absence de shadowing Python par ROS 2 Jazzy ou bridge_ws
+  # Garantir l'absence totale de shadowing Python/bibliothèques/binaires par ROS 2 Jazzy ou bridge_ws
   unset AMENT_PREFIX_PATH COLCON_PREFIX_PATH ROS_VERSION ROS_DISTRO
-  if [ -n "${PYTHONPATH:-}" ]; then
-    PYTHONPATH=$(printf '%s' "${PYTHONPATH}" | tr ':' '\n' | grep -vE '^(/opt/ros/jazzy|/opt/bridge_ws)' | paste -sd ':' - || true)
-    if [ -n "${PYTHONPATH}" ]; then
-      export PYTHONPATH
-    else
-      unset PYTHONPATH
-    fi
-  fi
+  strip_ros2_paths PYTHONPATH
+  strip_ros2_paths LD_LIBRARY_PATH
+  strip_ros2_paths PATH
+  strip_ros2_paths CMAKE_PREFIX_PATH
   source /opt/ros/one/setup.bash
   set -u
 }
@@ -50,12 +61,14 @@ configure_fastdds_profile() {
   # Si aucune surcharge IP n'est demandée ou si les IP correspondent déjà au modèle, conserver le fichier tel quel
   if [ -z "${rpi_ip}" ] && [ -z "${win_ip}" ]; then
     rm -f "${runtime_xml}"
+    export FASTDDS_DEFAULT_PROFILES_FILE="${base_xml}"
     return 0
   fi
   rpi_ip="${rpi_ip:-192.168.10.2}"
   win_ip="${win_ip:-192.168.10.10}"
   if [ "${rpi_ip}" = "192.168.10.2" ] && [ "${win_ip}" = "192.168.10.10" ]; then
     rm -f "${runtime_xml}"
+    export FASTDDS_DEFAULT_PROFILES_FILE="${base_xml}"
     return 0
   fi
   python3 - "${rpi_ip}" "${win_ip}" "${runtime_xml}" <<'PY'
@@ -99,7 +112,7 @@ xml = f"""<?xml version="1.0" encoding="UTF-8" ?>
                 <discovery_config>
                     <discoveryProtocol>SIMPLE</discoveryProtocol>
                     <leaseDuration><sec>6</sec></leaseDuration>
-                    <leaseAnnouncement><sec>2</sec></leaseAnnouncement>
+                    <leaseAnnouncement><sec>1</sec></leaseAnnouncement>
                 </discovery_config>
                 <initialPeersList>
 {peers_xml}
@@ -133,6 +146,8 @@ wait_for_ros1_master() {
 
 case "${MODE}" in
   bridge)
+    export ROS_MASTER_URI="${ROS_MASTER_URI:-http://192.168.10.50:11311}"
+    export ROS_IP="${ROS_IP:-192.168.10.2}"
     configure_fastdds_profile
     echo "[gateway] Démarrage Couche 1 : ros1_bridge (parameter_bridge)"
     echo "[gateway] ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42} | RMW=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
@@ -163,21 +178,31 @@ case "${MODE}" in
     ;;
 
   ned_facade)
+    export ROS_MASTER_URI="${ROS_MASTER_URI:-http://192.168.10.50:11311}"
+    export ROS_IP="${ROS_IP:-192.168.10.2}"
     source_ros2_only
     configure_fastdds_profile
-    echo "[gateway] Démarrage Couche 2 (optionnelle) : Façade Niryo Ned (ROS_MASTER_URI=${ROS_MASTER_URI:-<unset>})"
+    echo "[gateway] Démarrage Couche 2 (optionnelle) : Façade Niryo Ned (ROS_MASTER_URI=${ROS_MASTER_URI})"
     # Le worker ROS 1 de la façade tourne dans un sous-processus ROS One pur (zéro conflit PYTHONPATH avec Jazzy)
     exec python3 /opt/gateway/facade_nodes/niryo_ned/ned_facade_node.py
     ;;
 
   ros1)
     shift
+    if [ "$#" -eq 0 ]; then
+      echo "[gateway][ERROR] Usage: entrypoint.sh ros1 <commande> [args...]" >&2
+      exit 2
+    fi
     source_ros1_only
     exec "$@"
     ;;
 
   ros1_wait)
     shift
+    if [ "$#" -eq 0 ]; then
+      echo "[gateway][ERROR] Usage: entrypoint.sh ros1_wait <commande> [args...]" >&2
+      exit 2
+    fi
     source_ros1_only
     wait_for_ros1_master || exit 1
     exec "$@"

@@ -28,6 +28,9 @@ function res = benchmark_joint_states(varargin)
     if ownsConn
         conn = connect_robot('TimeoutSec', max(3.0, timeoutSec));
         cleanupConn = onCleanup(@() conn.close());
+    elseif ~isfield(conn, 'jointSub') || isempty(conn.jointSub) || (isa(conn.jointSub, 'handle') && ~isvalid(conn.jointSub))
+        error('benchmark_joint_states:ClosedConnection', ...
+            'La connexion ROS 2 fournie (conn) est invalide ou a déjà été fermée.');
     end
 
     maxSamples = ceil(durationSec * expectedRateHz * 2.5) + 100;
@@ -45,6 +48,10 @@ function res = benchmark_joint_states(varargin)
                 rxTimes(count) = toc(t0);
             end
         catch
+            if isa(conn.jointSub, 'handle') && ~isvalid(conn.jointSub)
+                error('benchmark_joint_states:ClosedConnection', ...
+                    'La connexion ROS 2 (conn.jointSub) a été fermée pendant le benchmark.');
+            end
             warning('benchmark_joint_states:Timeout', 'Timeout réception /joint_states pendant benchmark.');
         end
     end
