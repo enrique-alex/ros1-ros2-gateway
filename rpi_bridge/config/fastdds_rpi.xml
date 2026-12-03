@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  Profil Fast DDS 2.14.x (ROS 2 Jazzy) côté Raspberry Pi 4
+  Variable d'environnement requise : FASTRTPS_DEFAULT_PROFILES_FILE=/config/fastdds_rpi.xml
+
+  Objectifs :
+  1. Désactiver les transports built-in (SHM + multicast) pour éviter les fuites sur
+     les interfaces non routées (wlan0, docker0) et garantir la découverte Unicast.
+  2. Restreindre l'émission UDPv4 à l'interface Ethernet dédiée vers le PC Windows
+     (192.168.10.2 par défaut — adapter si votre plan IP change) + loopback 127.0.0.1
+     pour le watchdog et la façade locaux.
+  3. Annoncer explicitement le poste MATLAB Windows (192.168.10.10) en Unicast.
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+    <transport_descriptors>
+        <transport_descriptor>
+            <transport_id>rpi_udp_unicast</transport_id>
+            <type>UDPv4</type>
+            <interfaceWhiteList>
+                <address>127.0.0.1</address>
+                <address>192.168.10.2</address>
+            </interfaceWhiteList>
+        </transport_descriptor>
+    </transport_descriptors>
+
+    <participant profile_name="rpi_gateway_participant" is_default_profile="true">
+        <rtps>
+            <userTransports>
+                <transport_id>rpi_udp_unicast</transport_id>
+            </userTransports>
+            <useBuiltinTransports>false</useBuiltinTransports>
+            <builtin>
+                <discovery_config>
+                    <discoveryProtocol>SIMPLE</discoveryProtocol>
+                    <leaseDuration>
+                        <sec>6</sec>
+                    </leaseDuration>
+                    <leaseAnnouncement>
+                        <sec>2</sec>
+                    </leaseAnnouncement>
+                </discovery_config>
+                <initialPeersList>
+                    <locator>
+                        <udpv4>
+                            <address>127.0.0.1</address>
+                        </udpv4>
+                    </locator>
+                    <locator>
+                        <udpv4>
+                            <address>192.168.10.10</address>
+                        </udpv4>
+                    </locator>
+                </initialPeersList>
+            </builtin>
+        </rtps>
+    </participant>
+</profiles>

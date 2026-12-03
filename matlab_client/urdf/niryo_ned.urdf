@@ -1,0 +1,172 @@
+<?xml version="1.0"?>
+<!--
+  URDF résolu (sans macros xacro) du bras Niryo Ned (6 DDL) pour MATLAB importrobot().
+  Dérivé directement de C:\Projets\_refs\ned_ros\niryo_robot_description\urdf\ned\niryo_ned.urdf.xacro
+  et niryo_ned_param.urdf.xacro.
+  Note : Utilise des géométries légères/STL (les Collada .dae de 37,5 Mo sont exclus de Git).
+  Si les STL locaux sont synchronisés via sync_urdf_from_refs.ps1, les chemins meshes/ned/stl/*.stl
+  sont prêts à l'emploi.
+-->
+<robot name="niryo_ned">
+  <link name="world"/>
+
+  <joint name="joint_world" type="fixed">
+    <parent link="world"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="base_link">
+    <inertial>
+      <origin xyz="-0.002408 -0.005918 0.051577" rpy="0 0 0"/>
+      <mass value="0.999243"/>
+      <inertia ixx="0.002" ixy="0.0" ixz="0.0" iyy="0.002" iyz="0.0" izz="0.004"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.05325" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.055" length="0.1065"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <joint name="joint_1" type="revolute">
+    <origin xyz="0 0 0.1065" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="shoulder_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="10.0" velocity="2.2" lower="-2.967060" upper="2.967060"/>
+  </joint>
+
+  <link name="shoulder_link">
+    <inertial>
+      <origin xyz="-0.030731 0.005811 0.030228" rpy="0 0 0"/>
+      <mass value="0.474559"/>
+      <inertia ixx="0.0015" ixy="0.0" ixz="0.0" iyy="0.0015" iyz="0.0" izz="0.0015"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.0325" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.042" length="0.065"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <joint name="joint_2" type="revolute">
+    <origin xyz="0 0 0.065" rpy="1.5707963268 -1.5707963268 0"/>
+    <parent link="shoulder_link"/>
+    <child link="arm_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="10.0" velocity="2.2" lower="-1.910088" upper="0.610167"/>
+  </joint>
+
+  <link name="arm_link">
+    <inertial>
+      <origin xyz="0.116485 -0.001412 -0.003381" rpy="0 0 0"/>
+      <mass value="0.513332"/>
+      <inertia ixx="0.0015" ixy="0.0" ixz="0.0" iyy="0.0015" iyz="0.0" izz="0.0015"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.1105 -0.006 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.221 0.045 0.045"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <joint name="joint_3" type="revolute">
+    <origin xyz="0.221 -0.012 0" rpy="0 0 -1.5707963268"/>
+    <parent link="arm_link"/>
+    <child link="elbow_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="7.0" velocity="2.0" lower="-1.340064" upper="1.570098"/>
+  </joint>
+
+  <link name="elbow_link">
+    <inertial>
+      <origin xyz="0.008405 0.023513 0.001398" rpy="0 0 0"/>
+      <mass value="0.201039"/>
+      <inertia ixx="0.0015" ixy="0.0" ixz="0.0" iyy="0.0015" iyz="0.0" izz="0.0015"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.0235 0.01625 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.055 0.055 0.045"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <joint name="joint_4" type="revolute">
+    <origin xyz="0.047 0.0325 0" rpy="0 1.5707963268 0"/>
+    <parent link="elbow_link"/>
+    <child link="forearm_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="7.0" velocity="2.0" lower="-2.090032" upper="2.090032"/>
+  </joint>
+
+  <link name="forearm_link">
+    <inertial>
+      <origin xyz="-0.008113 -0.000136 0.107402" rpy="0 0 0"/>
+      <mass value="0.203544"/>
+      <inertia ixx="0.0015" ixy="0.0" ixz="0.0" iyy="0.0015" iyz="0.0" izz="0.0015"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.094" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.028" length="0.188"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <joint name="joint_5" type="revolute">
+    <origin xyz="0 0 0.188" rpy="3.1415926536 -1.5707963268 3.1415926536"/>
+    <parent link="forearm_link"/>
+    <child link="wrist_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="6.0" velocity="2.0" lower="-1.920037" upper="1.050165"/>
+  </joint>
+
+  <link name="wrist_link">
+    <inertial>
+      <origin xyz="-0.019323 -0.001570 0.000276" rpy="0 0 0"/>
+      <mass value="0.040360"/>
+      <inertia ixx="0.0015" ixy="0.0" ixz="0.0" iyy="0.0015" iyz="0.0" izz="0.0015"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.01 0.0046 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.032 0.032 0.032"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <joint name="joint_6" type="revolute">
+    <origin xyz="0.0197 0.00925 0" rpy="0 1.5707963268 0"/>
+    <parent link="wrist_link"/>
+    <child link="hand_link"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="5.0" velocity="2.0" lower="-2.530029" upper="2.530029"/>
+  </joint>
+
+  <link name="hand_link">
+    <inertial>
+      <origin xyz="0 -0.000014 0.008816" rpy="0 0 0"/>
+      <mass value="0.014877"/>
+      <inertia ixx="0.0015" ixy="0.0" ixz="0.0" iyy="0.0015" iyz="0.0" izz="0.0015"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.01075" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.020" length="0.0215"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <joint name="hand_tool_joint" type="fixed">
+    <parent link="hand_link"/>
+    <child link="tool_link"/>
+    <origin xyz="0 0 0.0215" rpy="-1.5707963268 -1.5707963268 0"/>
+  </joint>
+
+  <link name="tool_link"/>
+</robot>

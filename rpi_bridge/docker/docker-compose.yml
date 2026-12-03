@@ -1,0 +1,91 @@
+# ==============================================================================
+# ros1-ros2-gateway — Docker Compose (Raspberry Pi 4, ARM64, microSD 16 Go)
+# - network_mode: host + /dev/shm (indispensable pour DDS & ROS 1 TCPROS)
+# - Rotation stricte des logs json-file (max 30 Mo par service)
+# - Plafonds RAM explicites anti-OOM (adaptés RPi 4 2 Go / 4 Go / 8 Go)
+# - Couche 2 Niryo Ned isolée derrière le profil optionnel "--profile ned"
+# ==============================================================================
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  ros1_bridge:
+    image: ${BRIDGE_IMAGE:-ghcr.io/enrique-alex/ros1-ros2-gateway:arm64-latest}
+    container_name: ros1_ros2_bridge
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    mem_limit: 512m
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
+      FASTRTPS_DEFAULT_PROFILES_FILE: /config/fastdds_rpi.xml
+      ROS_MASTER_URI: ${ROS_MASTER_URI:-http://192.168.10.50:11311}
+      ROS_IP: ${ROS_IP:-192.168.10.2}
+      BRIDGE_CONFIG_FILE: /config/bridge_topics.yaml
+    volumes:
+      - /dev/shm:/dev/shm
+      - ../config/bridge_topics.yaml:/config/bridge_topics.yaml:ro
+      - ../config/fastdds_rpi.xml:/config/fastdds_rpi.xml:ro
+    extra_hosts:
+      - "${ROBOT_HOSTNAME:-niryo-ned}:${ROBOT_IP:-192.168.10.50}"
+    command: ["bridge"]
+    logging: *default-logging
+
+  watchdog:
+    image: ${BRIDGE_IMAGE:-ghcr.io/enrique-alex/ros1-ros2-gateway:arm64-latest}
+    container_name: gateway_watchdog
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      - ros1_bridge
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
+      FASTRTPS_DEFAULT_PROFILES_FILE: /config/fastdds_rpi.xml
+      JOINT_STATES_TOPIC: ${JOINT_STATES_TOPIC:-/joint_states}
+      WATCHDOG_TIMEOUT_SEC: ${WATCHDOG_TIMEOUT_SEC:-1.5}
+    volumes:
+      - /dev/shm:/dev/shm
+      - ../config/fastdds_rpi.xml:/config/fastdds_rpi.xml:ro
+    command: ["watchdog"]
+    logging: *default-logging
+
+  niryo_facade:
+    profiles: ["ned"]
+    image: ${BRIDGE_IMAGE:-ghcr.io/enrique-alex/ros1-ros2-gateway:arm64-latest}
+    container_name: gateway_ned_facade
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    mem_limit: 192m
+    depends_on:
+      - ros1_bridge
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
+      FASTRTPS_DEFAULT_PROFILES_FILE: /config/fastdds_rpi.xml
+      ROS_MASTER_URI: ${ROS_MASTER_URI:-http://192.168.10.50:11311}
+      ROS_IP: ${ROS_IP:-192.168.10.2}
+    volumes:
+      - /dev/shm:/dev/shm
+      - ../config/fastdds_rpi.xml:/config/fastdds_rpi.xml:ro
+    extra_hosts:
+      - "${ROBOT_HOSTNAME:-niryo-ned}:${ROBOT_IP:-192.168.10.50}"
+    command: ["ned_facade"]
+    logging: *default-logging

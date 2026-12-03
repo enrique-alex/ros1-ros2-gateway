@@ -1,0 +1,68 @@
+# === Secrets & Local Environment ===
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+rpi_bridge/config/hosts.local
+
+# === MATLAB / Simulink Artifacts ===
+*.asv
+*.m~
+*.autosave
+*.mex*
+*.p
+*.slxc
+*.r20*
+slprj/
+sfprj/
+codegen/
+*.mat
+*.fig
+!benchmarks/samples/.gitkeep
+
+# === ROS 1 / ROS 2 / Colcon / Catkin ===
+build/
+install/
+log/
+devel/
+*.bag
+*.bag.active
+*.db3
+*.mcap
+simulation_validation/rosbags/*
+!simulation_validation/rosbags/.gitkeep
+
+# === Heavy 3D Meshes & Archives (keep Git lightweight) ===
+*.dae
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.img
+*.xz
+matlab_client/urdf/meshes/
+
+# === Python ===
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# === Docker / Logs ===
+*.log
+docker-compose.override.yml
+
+# === OS & IDE ===
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*.log
+*.swp
+*.swo

@@ -1,0 +1,71 @@
+# ==============================================================================
+# Banc de validation hors-ligne & preuve d'agnosticité robot (REQ-FUNC-04)
+#
+# Lance un robot ROS 1 générique (roscore + mock_ros1_robot.py, 0 % code Niryo)
+# connecté au MÊME conteneur Couche 1 ros1_bridge que la Raspberry Pi 4.
+# Peut tourner sur PC Windows (Docker Desktop) ou sur la RPi 4 sans bras physique.
+# ==============================================================================
+
+x-logging: &sim-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "2"
+
+services:
+  ros1_master_sim:
+    image: ${BRIDGE_IMAGE:-ros1-ros2-gateway:local}
+    build:
+      context: ../rpi_bridge
+      dockerfile: docker/Dockerfile
+      args:
+        PARALLEL_WORKERS: 2
+    container_name: sim_ros1_master
+    network_mode: host
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      ROS_MASTER_URI: http://127.0.0.1:11311
+      ROS_IP: 127.0.0.1
+    command: ["bash", "-c", "source /opt/ros/one/setup.bash && roscore"]
+    logging: *sim-logging
+
+  generic_ros1_robot:
+    image: ${BRIDGE_IMAGE:-ros1-ros2-gateway:local}
+    container_name: sim_generic_ros1_robot
+    network_mode: host
+    depends_on:
+      - ros1_master_sim
+    restart: unless-stopped
+    mem_limit: 192m
+    environment:
+      ROS_MASTER_URI: http://127.0.0.1:11311
+      ROS_IP: 127.0.0.1
+      PUBLISH_RATE_HZ: ${PUBLISH_RATE_HZ:-50}
+      CMD_TOPIC: /joint_trajectory_controller/command
+    volumes:
+      - ./mock_ros1_robot.py:/sim/mock_ros1_robot.py:ro
+    command: ["bash", "-c", "source /opt/ros/one/setup.bash && sleep 3 && python3 /sim/mock_ros1_robot.py"]
+    logging: *sim-logging
+
+  ros1_bridge_sim:
+    image: ${BRIDGE_IMAGE:-ros1-ros2-gateway:local}
+    container_name: sim_ros1_bridge
+    network_mode: host
+    ipc: host
+    depends_on:
+      - ros1_master_sim
+      - generic_ros1_robot
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      ROS_MASTER_URI: http://127.0.0.1:11311
+      ROS_IP: 127.0.0.1
+      BRIDGE_CONFIG_FILE: /config/bridge_topics.yaml
+    volumes:
+      - /dev/shm:/dev/shm
+      - ../rpi_bridge/config/bridge_topics.yaml:/config/bridge_topics.yaml:ro
+    command: ["bridge"]
+    logging: *sim-logging

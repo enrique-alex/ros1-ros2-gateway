@@ -1,0 +1,12 @@
+# ==============================================================================
+# Exemple d'entrées /etc/hosts pour la Raspberry Pi 4 (résolution ROS 1)
+# ROS 1 annonce ses nœuds par hostname : sans résolution IP <-> hostname,
+# rostopic list fonctionne mais rostopic echo et ros1_bridge restent muets.
+#
+# À copier/adapter dans /etc/hosts sur la RPi 4 (NE PAS commiter de fichier local).
+# ==============================================================================
+
+127.0.0.1       localhost rpi4-gateway
+192.168.10.2    rpi4-gateway
+192.168.10.10   pc-matlab-win
+192.168.10.50   niryo-ned

@@ -1,0 +1,78 @@
+# ==============================================================================
+# Liste blanche Couche 1 (100 % générique) pour ros1_bridge parameter_bridge
+# Chargée sur le Parameter Server ROS 1 via : rosparam load bridge_topics.yaml
+# Format vérifié dans ros2/ros1_bridge/src/parameter_bridge.cpp
+#
+# NOTE ARCHITECTURE :
+# parameter_bridge ne ponte que des topics et des services (pas les Actions).
+# Pour les trajectoires, on ponte le topic standard trajectory_msgs/JointTrajectory
+# accepté nativement par tout contrôleur ros_control JointTrajectoryController
+# (y compris Niryo Ned).
+# ==============================================================================
+
+topics:
+  # --- Télémétrie articulaire (ROS 1 -> ROS 2, 50 Hz sur Niryo Ned) ---
+  - topic: /joint_states
+    type: sensor_msgs/msg/JointState
+    queue_size: 10
+    qos:
+      history: keep_last
+      depth: 10
+      reliability: reliable
+      durability: volatile
+
+  # --- Arbre cinématique dynamique ---
+  - topic: /tf
+    type: tf2_msgs/msg/TFMessage
+    queue_size: 20
+    qos:
+      history: keep_last
+      depth: 20
+      reliability: reliable
+      durability: volatile
+
+  # --- Repères statiques (Transient Local OBLIGATOIRE pour clients tardifs) ---
+  - topic: /tf_static
+    type: tf2_msgs/msg/TFMessage
+    queue_size: 10
+    qos:
+      history: keep_last
+      depth: 10
+      reliability: reliable
+      durability: transient_local
+
+  # --- Consigne de trajectoire standard (Niryo Ned ros_control) ---
+  - topic: /niryo_robot_follow_joint_trajectory_controller/command
+    type: trajectory_msgs/msg/JointTrajectory
+    queue_size: 5
+    qos:
+      history: keep_last
+      depth: 5
+      reliability: reliable
+      durability: volatile
+
+  # --- Consigne de trajectoire générique (autres robots ROS 1 / banc simulation) ---
+  - topic: /joint_trajectory_controller/command
+    type: trajectory_msgs/msg/JointTrajectory
+    queue_size: 5
+    qos:
+      history: keep_last
+      depth: 5
+      reliability: reliable
+      durability: volatile
+
+  # --- État simple booléen learning mode (standard std_msgs/Bool, aucun custom msg) ---
+  - topic: /niryo_robot/learning_mode/state
+    type: std_msgs/msg/Bool
+    queue_size: 5
+    qos:
+      history: keep_last
+      depth: 1
+      reliability: reliable
+      durability: transient_local
+
+# Services ROS 1 standards exposés côté ROS 2 (aucun service propriétaire ici)
+services_1_to_2: []
+
+# Services ROS 2 standards exposés côté ROS 1
+services_2_to_1: []

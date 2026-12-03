@@ -1,0 +1,22 @@
+# Anti-slowdown ignore rules for Antigravity / ripgrep / IDE indexing
+.git/
+build/
+install/
+log/
+devel/
+slprj/
+sfprj/
+codegen/
+__pycache__/
+.venv/
+*.bag
+*.db3
+*.mcap
+*.tar
+*.tar.gz
+*.tgz
+*.dae
+*.stl
+*.mat
+*.mex*
+*.log
