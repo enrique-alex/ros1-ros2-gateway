@@ -11,7 +11,7 @@ Cloné en lecture seule dans `C:\Projets\_refs\ned_ros` :
 ## Fichiers dans ce dossier
 
 - `niryo_ned.urdf` : URDF pur XML (macros `${...}` résolues numériquement, géométries primitives légères) immédiatement chargeable par `importrobot()` dès que **Robotics System Toolbox** est installé.
-- `sync_urdf_from_refs.ps1` : copie localement (hors Git) les STL légers depuis `C:\Projets\_refs\ned_ros` si vous souhaitez un rendu maillé détaillé.
+- `sync_urdf_from_refs.ps1` : copie localement (hors Git) les STL légers depuis `C:\Projets\_refs\ned_ros` et génère `meshes/ned/niryo_ned_stl.urdf` (auto-détecté par `monitor_joint_states.m`) pour un rendu maillé détaillé.
 
 ## Compatibilité Robotics System Toolbox
 

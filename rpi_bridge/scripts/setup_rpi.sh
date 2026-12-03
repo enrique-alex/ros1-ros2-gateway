@@ -5,7 +5,8 @@
 #   1. Installe Docker Engine + Compose plugin (sans GUI ni outils superflus)
 #   2. Configure rotation stricte des logs Docker (max-size 10m, max-file 3)
 #   3. Plafonne systemd-journald à 50 Mo
-#   4. Configure zram-tools (swap compressé en RAM) et désactive tout swapfile SD
+#   4. Installe linux-modules-extra-raspi (module noyau zram requis sur Ubuntu
+#      24.04 RPi) + zram-tools, et ne supprime /swapfile qu'une fois zram actif
 #   5. Nettoie les caches APT pour préserver l'espace disque
 # ==============================================================================
 set -euo pipefail
@@ -16,16 +17,18 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 TARGET_USER="${SUDO_USER:-ubuntu}"
+KERNEL_REL="$(uname -r)"
+EXTRA_PKGS=(ca-certificates curl gnupg lsb-release zram-tools)
 
-echo "[1/5] Mise à jour minimale APT & utilitaires..."
+# Sur Ubuntu Server 24.04 Raspberry Pi, le module noyau zram est dans linux-modules-extra-raspi
+if echo "${KERNEL_REL}" | grep -q "raspi"; then
+  EXTRA_PKGS+=("linux-modules-extra-raspi")
+fi
+
+echo "[1/5] Mise à jour minimale APT & utilitaires (${EXTRA_PKGS[*]})..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends \
-  ca-certificates \
-  curl \
-  gnupg \
-  lsb-release \
-  zram-tools
+apt-get install -y --no-install-recommends "${EXTRA_PKGS[@]}"
 
 echo "[2/5] Installation de Docker Engine (dépôt officiel)..."
 if ! command -v docker >/dev/null 2>&1; then
@@ -76,20 +79,32 @@ EOF
 systemctl restart systemd-journald
 journalctl --vacuum-size=50M || true
 
-# Désactiver tout swapfile sur microSD si présent
-if [ -f /swapfile ]; then
-  swapoff /swapfile || true
-  sed -i '/\/swapfile/d' /etc/fstab || true
-  rm -f /swapfile
-fi
-
 cat <<'EOF' > /etc/default/zramswap
 ALGO=lz4
 PERCENT=50
 PRIORITY=100
 EOF
-systemctl enable zramswap || true
-systemctl restart zramswap || true
+systemctl enable zramswap
+
+ZRAM_ACTIVE=0
+if modprobe zram 2>/dev/null && systemctl restart zramswap 2>/dev/null && swapon --show 2>/dev/null | grep -q zram; then
+  ZRAM_ACTIVE=1
+  echo "[PASS] zram actif en RAM compressée (LZ4, 50 % RAM)."
+else
+  echo "[WARN] Module noyau zram indisponible dans la session courante (fréquent avant redémarrage après installation de linux-modules-extra-raspi)."
+  echo "       Redémarrer la RPi 4 ('sudo reboot') puis vérifier avec 'swapon --show' et 'bash audit_rpi.sh'."
+fi
+
+# Ne désactiver/supprimer /swapfile sur microSD qu'une fois zram réellement actif
+# (évite de laisser une RPi 4 2 Go avec 0 swap avant le reboot !)
+if [ "${ZRAM_ACTIVE}" -eq 1 ] && [ -f /swapfile ]; then
+  swapoff /swapfile || true
+  sed -i '/\/swapfile/d' /etc/fstab || true
+  rm -f /swapfile
+  echo "[PASS] Ancien /swapfile microSD supprimé."
+elif [ -f /swapfile ]; then
+  echo "[INFO] /swapfile conservé temporairement jusqu'à confirmation de zram après reboot."
+fi
 
 echo "[5/5] Nettoyage caches APT..."
 apt-get autoremove -y
@@ -99,5 +114,8 @@ rm -rf /var/lib/apt/lists/*
 echo ""
 echo "[OK] Provisioning RPi 4 16 Go terminé."
 echo "     Reconnecter la session SSH pour activer le groupe 'docker' pour ${TARGET_USER}."
+if [ "${ZRAM_ACTIVE}" -eq 0 ]; then
+  echo "     ACTION REQUISE : exécuter 'sudo reboot' pour charger le module noyau zram."
+fi
 df -h /
 swapon --show || true

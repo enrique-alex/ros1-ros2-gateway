@@ -14,7 +14,7 @@ function sim = mock_ned_local(varargin)
 %     - /joint_trajectory_controller/command                    (trajectory_msgs/JointTrajectory)
 
     p = inputParser;
-    addParameter(p, 'RateHz', 50, @(x) isnumeric(x) && isscalar(x) && x > 0 && x <= 200);
+    addParameter(p, 'RateHz', 50, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0 && x <= 200);
     addParameter(p, 'NodeName', '/mock_niryo_ned_local', @(x) ischar(x) || isstring(x));
     addParameter(p, 'IdleWave', true, @(x) islogical(x) || isnumeric(x));
     parse(p, varargin{:});
@@ -22,6 +22,13 @@ function sim = mock_ned_local(varargin)
     rateHz = double(p.Results.RateHz);
     nodeName = char(p.Results.NodeName);
     idleWave = logical(p.Results.IdleWave);
+
+    % Nettoyer d'éventuels timers orphelins d'une exécution précédente interrompue
+    staleTimers = timerfind('Name', 'MockNedLocalTimer');
+    if ~isempty(staleTimers)
+        stop(staleTimers);
+        delete(staleTimers);
+    end
 
     jointNames = {'joint_1'; 'joint_2'; 'joint_3'; 'joint_4'; 'joint_5'; 'joint_6'};
     node = ros2node(nodeName);
@@ -46,6 +53,7 @@ function sim = mock_ned_local(varargin)
     state.moveStart = 0.0;
     state.moveDuration = 1.0;
     state.tickCount = 0;
+    state.stopped = false;
 
     % Publier une transformée statique world -> base_link (Transient Local)
     staticTfMsg = ros2message('tf2_msgs/TFMessage');
@@ -105,7 +113,7 @@ function sim = mock_ned_local(varargin)
     end
 
     function onTrajectoryCmd(msg)
-        if isempty(msg.points)
+        if state.stopped || isempty(msg.points)
             return;
         end
         lastPt = msg.points(end);
@@ -132,6 +140,9 @@ function sim = mock_ned_local(varargin)
     end
 
     function onTimerTick(~, ~)
+        if state.stopped
+            return;
+        end
         nowSec = toc(state.t0);
         if state.hasTarget
             elapsed = max(0.0, nowSec - state.moveStart);
@@ -152,9 +163,8 @@ function sim = mock_ned_local(varargin)
             state.dq = amp .* omega .* cos(omega * nowSec + phases);
         end
 
-        secPart = floor(nowSec);
-        nsecPart = uint32(round((nowSec - secPart) * 1e9));
-        jsMsg.header.stamp.sec = int32(secPart);
+        [secPart, nsecPart] = splitRosTime(nowSec);
+        jsMsg.header.stamp.sec = secPart;
         jsMsg.header.stamp.nanosec = nsecPart;
         jsMsg.header.frame_id = 'base_link';
         jsMsg.position = state.q;
@@ -164,7 +174,7 @@ function sim = mock_ned_local(varargin)
         state.tickCount = state.tickCount + 1;
         if mod(state.tickCount, 2) == 0
             halfYaw = 0.5 * state.q(1);
-            dynTfMsg.transforms(1).header.stamp.sec = int32(secPart);
+            dynTfMsg.transforms(1).header.stamp.sec = secPart;
             dynTfMsg.transforms(1).header.stamp.nanosec = nsecPart;
             dynTfMsg.transforms(1).transform.rotation.z = sin(halfYaw);
             dynTfMsg.transforms(1).transform.rotation.w = cos(halfYaw);
@@ -173,11 +183,31 @@ function sim = mock_ned_local(varargin)
     end
 
     function stopMock()
-        if isvalid(pubTimer)
+        if state.stopped
+            return;
+        end
+        state.stopped = true;
+        if ~isempty(pubTimer) && isvalid(pubTimer)
             stop(pubTimer);
             delete(pubTimer);
         end
-        clear subNed subGen jointPub tfPub tfStaticPub node;
+        subNed = []; %#ok<NASGU>
+        subGen = []; %#ok<NASGU>
+        jointPub = []; %#ok<NASGU>
+        tfPub = []; %#ok<NASGU>
+        tfStaticPub = []; %#ok<NASGU>
+        node = []; %#ok<NASGU>
         fprintf('[mock_ned_local] Arrêté proprement.\n');
     end
+end
+
+function [secPart, nsecPart] = splitRosTime(totalSec)
+    s = floor(totalSec);
+    ns = round((totalSec - s) * 1e9);
+    if ns >= 1e9
+        s = s + 1;
+        ns = 0;
+    end
+    secPart = int32(s);
+    nsecPart = uint32(max(0, ns));
 end

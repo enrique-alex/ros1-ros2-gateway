@@ -1,5 +1,5 @@
 function conn = connect_robot(varargin)
-%CONNECT_ROBOT Découvre la passerelle ROS 2 et valide l'alignement QoS sur /joint_states.
+%CONNECT_ROBOT Découvre la passerelle ROS 2, valide les QoS et active le heartbeat Watchdog.
 %
 %   conn = connect_robot()
 %   conn = connect_robot('TimeoutSec', 5.0, 'CmdTopic', '/niryo_robot_follow_joint_trajectory_controller/command')
@@ -8,18 +8,24 @@ function conn = connect_robot(varargin)
 %     1. La visibilité réseau des topics attendus sur le ROS_DOMAIN_ID courant.
 %     2. La réception réelle d'un message /joint_states (prouve la compatibilité QoS).
 %     3. La préparation d'un publisher trajectory_msgs/JointTrajectory (Reliable).
+%     4. L'émission d'un heartbeat /gateway/matlab_heartbeat (2 Hz, BestEffort) et
+%        l'écoute de /gateway/watchdog_state pour satisfaire REQ-SAFE-02 (coupure < 1,5 s).
 
     p = inputParser;
     addParameter(p, 'NodeName', '/matlab_gateway_client', @(x) ischar(x) || isstring(x));
     addParameter(p, 'JointTopic', '/joint_states', @(x) ischar(x) || isstring(x));
     addParameter(p, 'CmdTopic', '/niryo_robot_follow_joint_trajectory_controller/command', @(x) ischar(x) || isstring(x));
-    addParameter(p, 'TimeoutSec', 5.0, @(x) isnumeric(x) && isscalar(x) && x > 0);
+    addParameter(p, 'TimeoutSec', 5.0, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0);
+    addParameter(p, 'EnableHeartbeat', true, @(x) islogical(x) || isnumeric(x));
+    addParameter(p, 'HeartbeatHz', 2.0, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0 && x <= 20);
     parse(p, varargin{:});
 
     nodeName = char(p.Results.NodeName);
     jointTopic = char(p.Results.JointTopic);
     cmdTopic = char(p.Results.CmdTopic);
     timeoutSec = double(p.Results.TimeoutSec);
+    enableHb = logical(p.Results.EnableHeartbeat);
+    hbHz = double(p.Results.HeartbeatHz);
 
     fprintf('[connect_robot] Création nœud %s (ROS_DOMAIN_ID=%s, RMW=%s)...\n', ...
         nodeName, getenv('ROS_DOMAIN_ID'), getenv('RMW_IMPLEMENTATION'));
@@ -32,6 +38,12 @@ function conn = connect_robot(varargin)
     % Abonnement optionnel /tf_static (Transient Local impératif)
     tfStaticSub = ros2subscriber(node, '/tf_static', 'tf2_msgs/TFMessage', ...
         'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 10);
+
+    % Abonnements Watchdog passerelle (REQ-SAFE-02)
+    watchdogSub = ros2subscriber(node, '/gateway/watchdog_state', 'std_msgs/String', ...
+        'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 1);
+    gwHbSub = ros2subscriber(node, '/gateway/heartbeat', 'std_msgs/Header', ...
+        'Reliability', 'besteffort', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
 
     % Publisher commande trajectoire (Reliable)
     trajPub = ros2publisher(node, cmdTopic, 'trajectory_msgs/JointTrajectory', ...
@@ -62,10 +74,39 @@ function conn = connect_robot(varargin)
         end
     end
 
+    % Heartbeat MATLAB -> RPi Watchdog (/gateway/matlab_heartbeat, BestEffort)
+    hbPub = [];
+    hbTimer = [];
+    hbT0 = tic;
+    isClosed = false;
+    if enableHb
+        staleHb = timerfind('Name', 'MatlabGatewayHeartbeatTimer');
+        if ~isempty(staleHb)
+            stop(staleHb);
+            delete(staleHb);
+        end
+        hbPub = ros2publisher(node, '/gateway/matlab_heartbeat', 'std_msgs/Header', ...
+            'Reliability', 'besteffort', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
+        hbMsg = ros2message('std_msgs/Header');
+        hbMsg.frame_id = 'matlab_client';
+        hbTimer = timer( ...
+            'Name', 'MatlabGatewayHeartbeatTimer', ...
+            'ExecutionMode', 'fixedRate', ...
+            'BusyMode', 'drop', ...
+            'Period', max(0.05, round(1.0 / hbHz, 4)), ...
+            'TimerFcn', @onHeartbeatTick, ...
+            'ErrorFcn', @(~, evt) fprintf(2, '[connect_robot][HeartbeatError] %s\n', evt.Data.message));
+        start(hbTimer);
+    end
+
     conn = struct();
     conn.node = node;
     conn.jointSub = jointSub;
     conn.tfStaticSub = tfStaticSub;
+    conn.watchdogSub = watchdogSub;
+    conn.gatewayHeartbeatSub = gwHbSub;
+    conn.matlabHeartbeatPub = hbPub;
+    conn.heartbeatTimer = hbTimer;
     conn.trajPub = trajPub;
     conn.jointTopic = jointTopic;
     conn.cmdTopic = cmdTopic;
@@ -73,10 +114,54 @@ function conn = connect_robot(varargin)
     conn.lastJointState = firstMsg;
     conn.lastTfStatic = lastTfStatic;
     conn.isConnected = true;
+    conn.getWatchdogState = @getWatchdogState;
     conn.close = @closeConnection;
 
+    function onHeartbeatTick(~, ~)
+        if isClosed || isempty(hbPub)
+            return;
+        end
+        elapsed = toc(hbT0);
+        s = floor(elapsed);
+        ns = round((elapsed - s) * 1e9);
+        if ns >= 1e9
+            s = s + 1;
+            ns = 0;
+        end
+        hbMsg.stamp.sec = int32(s);
+        hbMsg.stamp.nanosec = uint32(max(0, ns));
+        send(hbPub, hbMsg);
+    end
+
+    function stateStruct = getWatchdogState()
+        latest = watchdogSub.LatestMessage;
+        if isempty(latest) || isempty(latest.data)
+            stateStruct = struct('state', 'UNAVAILABLE', 'raw', '');
+            return;
+        end
+        try
+            stateStruct = jsondecode(char(latest.data));
+        catch
+            stateStruct = struct('state', 'PARSE_ERROR', 'raw', char(latest.data));
+        end
+    end
+
     function closeConnection()
-        clear jointSub tfStaticSub trajPub node;
+        if isClosed
+            return;
+        end
+        isClosed = true;
+        if ~isempty(hbTimer) && isvalid(hbTimer)
+            stop(hbTimer);
+            delete(hbTimer);
+        end
+        jointSub = []; %#ok<NASGU>
+        tfStaticSub = []; %#ok<NASGU>
+        watchdogSub = []; %#ok<NASGU>
+        gwHbSub = []; %#ok<NASGU>
+        hbPub = []; %#ok<NASGU>
+        trajPub = []; %#ok<NASGU>
+        node = []; %#ok<NASGU>
         fprintf('[connect_robot] Connexion ROS 2 fermée proprement.\n');
     end
 end

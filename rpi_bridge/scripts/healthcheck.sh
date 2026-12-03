@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # healthcheck.sh — Contrôle opérationnel de la passerelle sur Raspberry Pi 4
-# Vérifie : état des conteneurs, topics ROS 2 actifs, CPU/RAM, espace microSD.
-# Retourne 0 si sain, 1 si une anomalie critique est détectée.
+# Vérifie : état des conteneurs, topics ROS 2 actifs, état Watchdog, CPU/RAM,
+# espace microSD 16 Go. Retourne 0 si sain, 1 si une anomalie critique existe.
 # ==============================================================================
 set -euo pipefail
 
@@ -20,10 +20,12 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
+RUNNING_CONTAINERS=()
 for cname in ros1_ros2_bridge gateway_watchdog; do
   STATUS=$(docker inspect -f '{{.State.Status}}' "${cname}" 2>/dev/null || echo "absent")
   if [ "${STATUS}" = "running" ]; then
     echo "[PASS] ${cname} : running"
+    RUNNING_CONTAINERS+=("${cname}")
   else
     echo "[FAIL] ${cname} : ${STATUS}"
     EXIT_CODE=1
@@ -33,9 +35,12 @@ done
 # Façade optionnelle (Couche 2)
 FACADE_STATUS=$(docker inspect -f '{{.State.Status}}' gateway_ned_facade 2>/dev/null || echo "non activée")
 echo "[INFO] gateway_ned_facade (Couche 2) : ${FACADE_STATUS}"
+if [ "${FACADE_STATUS}" = "running" ]; then
+  RUNNING_CONTAINERS+=("gateway_ned_facade")
+fi
 
 echo ""
-echo "--- 2. Topics ROS 2 exposés par le bridge ---"
+echo "--- 2. Topics ROS 2 & état Watchdog ---"
 if docker inspect -f '{{.State.Running}}' ros1_ros2_bridge 2>/dev/null | grep -q true; then
   TOPICS=$(docker exec ros1_ros2_bridge bash -c "source /opt/ros/jazzy/setup.bash && ros2 topic list" 2>/dev/null || true)
   echo "${TOPICS}"
@@ -46,10 +51,22 @@ if docker inspect -f '{{.State.Running}}' ros1_ros2_bridge 2>/dev/null | grep -q
   fi
 fi
 
+if docker inspect -f '{{.State.Running}}' gateway_watchdog 2>/dev/null | grep -q true; then
+  WD_STATE=$(docker exec gateway_watchdog bash -c \
+    "source /opt/ros/jazzy/setup.bash && timeout 3 ros2 topic echo --once --qos-durability transient_local /gateway/watchdog_state 2>/dev/null" || true)
+  if [ -n "${WD_STATE}" ]; then
+    echo "État Watchdog : $(echo "${WD_STATE}" | grep -m1 'data:' || echo "${WD_STATE}" | head -n 1)"
+  else
+    echo "[WARN] Aucun message /gateway/watchdog_state lu en 3 s."
+  fi
+fi
+
 echo ""
 echo "--- 3. Consommation CPU & RAM ---"
-docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}" \
-  ros1_ros2_bridge gateway_watchdog 2>/dev/null || true
+if [ "${#RUNNING_CONTAINERS[@]}" -gt 0 ]; then
+  docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}" \
+    "${RUNNING_CONTAINERS[@]}" 2>/dev/null || true
+fi
 
 echo ""
 echo "--- 4. Espace disque microSD 16 Go & taille logs Docker ---"

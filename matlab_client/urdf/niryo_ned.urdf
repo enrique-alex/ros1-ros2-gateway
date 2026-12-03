@@ -3,9 +3,11 @@
   URDF résolu (sans macros xacro) du bras Niryo Ned (6 DDL) pour MATLAB importrobot().
   Dérivé directement de C:\Projets\_refs\ned_ros\niryo_robot_description\urdf\ned\niryo_ned.urdf.xacro
   et niryo_ned_param.urdf.xacro.
-  Note : Utilise des géométries légères/STL (les Collada .dae de 37,5 Mo sont exclus de Git).
-  Si les STL locaux sont synchronisés via sync_urdf_from_refs.ps1, les chemins meshes/ned/stl/*.stl
-  sont prêts à l'emploi.
+  Note : Version autonome à géométries primitives légères (0 Ko de meshes,
+  les Collada .dae de 37,5 Mo sont exclus de Git).
+  Pour un rendu maillé STL détaillé, exécuter sync_urdf_from_refs.ps1 qui copie
+  les STL légers (130 Ko) et génère meshes/ned/niryo_ned_stl.urdf (auto-détecté
+  par monitor_joint_states.m et ignoré par Git).
 -->
 <robot name="niryo_ned">
   <link name="world"/>

@@ -24,7 +24,7 @@ Règles impératives avant tout `ros2node` :
    - `<useBuiltinTransports>false</useBuiltinTransports>` (désactive SHM inter-hôtes et découverte multicast aléatoire).
    - `<interfaceWhiteList>` verrouillée sur l'IP Ethernet Windows reliée à la RPi 4.
    - `<initialPeersList>` pointant explicitement sur `<IP_RPI>` (UDPv4 Unicast).
-3. Passer le lien Ethernet dédié Windows ↔ RPi 4 en profil réseau **Privé** (ou autoriser les ports UDP DDS `7400-7500` pour `matlab.exe` / `ros2_server` sur ce sous-réseau).
+3. Passer le lien Ethernet dédié Windows ↔ RPi 4 en profil réseau **Privé** (ou autoriser les ports UDP DDS correspondant au `ROS_DOMAIN_ID` : pour `ROS_DOMAIN_ID=42`, plage **`17900–17960`** d'après `7400 + 250 * 42`, et non `7400–7500` réservée au domaine 0).
 
 ## 3. Alignement QoS obligatoire (MATLAB ↔ `ros1_bridge`)
 

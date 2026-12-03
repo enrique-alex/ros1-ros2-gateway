@@ -61,7 +61,7 @@ Une carte microSD étiquetée « 16 Go » offre **~14,8 Gio utilisables**. Sans 
 
 **Risque RAM (si RPi 4 = 2 Go ou 4 Go) :**
 - Premier boot : exécuter `rpi_bridge/scripts/audit_rpi.sh` pour relever la RAM réelle et vérifier l'absence de sous-alimentation (`vcgencmd get_throttled`, une alim < 5 V / 3 A fait chuter le CPU à 600 MHz et explose la gigue DDS).
-- Appliquer `zram` (50 % de la RAM compressée en LZ4/zstd) et borner les conteneurs dans `docker-compose.yml` (`mem_limit: 512m` pour `ros1_bridge`, `128m` pour watchdog/façade) afin d'empêcher tout *OOM kill* du démon SSH/Docker.
+- Appliquer `zram` (50 % de la RAM compressée en LZ4 via `linux-modules-extra-raspi` + `zram-tools`) et borner les conteneurs dans `docker-compose.yml` (`mem_limit: 512m` pour `ros1_bridge`, `128m` pour watchdog, `192m` pour façade) afin d'empêcher tout *OOM kill* du démon SSH/Docker.
 
 ### Axe 2 — Stratégie de construction de l'image Docker ARM64
 

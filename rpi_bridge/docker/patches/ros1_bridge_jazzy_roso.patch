@@ -1,0 +1,64 @@
+diff --git a/include/ros1_bridge/factory.hpp b/include/ros1_bridge/factory.hpp
+--- a/include/ros1_bridge/factory.hpp
++++ b/include/ros1_bridge/factory.hpp
+@@ -26,6 +26,7 @@
+ 
+ // include ROS 1 message event
+ #include "ros/message.h"
++#include "ros/this_node.h"
+ 
+ #include "rcutils/logging_macros.h"
+ 
+@@ -45,7 +46,7 @@
+   {
+     ts_lib_ = rclcpp::get_typesupport_library(ros2_type_name, "rosidl_typesupport_cpp");
+     if (static_cast<bool>(ts_lib_)) {
+-      type_support_ = rclcpp::get_typesupport_handle(
++      type_support_ = rclcpp::get_message_typesupport_handle(
+         ros2_type_name, "rosidl_typesupport_cpp",
+         *ts_lib_);
+     }
+@@ -200,7 +201,7 @@
+ 
+     std::string key = "callerid";
+     if (connection_header->find(key) != connection_header->end()) {
+-      if (connection_header->at(key) == "/ros_bridge") {
++      if (connection_header->at(key) == ros::this_node::getName()) {
+         return;
+       }
+     }
+diff --git a/resource/interface_factories.cpp.em b/resource/interface_factories.cpp.em
+--- a/resource/interface_factories.cpp.em
++++ b/resource/interface_factories.cpp.em
+@@ -389,6 +389,31 @@
+   const uint32_t data_len = vec.size() * sizeof(typename VEC_PRIMITIVE_T::value_type);
+   // copy data from stream into std::vector/std::array
+   memcpy(&vec.front(), stream.advance(data_len), data_len);
++}
++
++// Specializations for std::vector<bool> (proxy references fail memcpy(&vec.front()) on GCC 13 / Noble)
++static void streamPrimitiveVector(ros::serialization::OStream & stream, const std::vector<bool>& vec)
++{
++  const uint32_t data_len = vec.size() * sizeof(uint8_t);
++  uint8_t* data_ptr = reinterpret_cast<uint8_t*>(stream.advance(data_len));
++  for (size_t i = 0; i < vec.size(); ++i) {
++    data_ptr[i] = vec[i] ? 1 : 0;
++  }
++}
++
++static void streamPrimitiveVector(ros::serialization::LStream & stream, const std::vector<bool>& vec)
++{
++  const uint32_t data_len = vec.size() * sizeof(uint8_t);
++  stream.advance(data_len);
++}
++
++static void streamPrimitiveVector(ros::serialization::IStream & stream, std::vector<bool>& vec)
++{
++  const uint32_t data_len = vec.size() * sizeof(uint8_t);
++  const uint8_t* data_ptr = reinterpret_cast<const uint8_t*>(stream.advance(data_len));
++  for (size_t i = 0; i < vec.size(); ++i) {
++    vec[i] = (data_ptr[i] != 0);
++  }
+ }
+ 
+ @[for m in mapped_msgs]@

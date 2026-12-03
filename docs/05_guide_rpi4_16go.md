@@ -46,8 +46,8 @@ Ce que `setup_rpi.sh` configure proprement :
 2. Configuration globale `/etc/docker/daemon.json` :
    - `log-driver: "json-file"`, `max-size: "10m"`, `max-file: "3"` ;
    - `live-restore: true`.
-3. Plafonnement de **`systemd-journald`** (`/etc/systemd/journald.conf.d/size.conf`) à `SystemMaxUse=50M` et `MaxRetentionSec=7day`.
-4. Installation et activation de **`zram-tools`** (swap compressé en RAM, **zéro swapfile sur microSD**) — essentiel si la RPi 4 n'a que 2 ou 4 Go de RAM.
+3. Plafonnement de **`systemd-journald`** (`/etc/systemd/journald.conf.d/99-rpi4-16gb-limit.conf`) à `SystemMaxUse=50M` et `MaxRetentionSec=7day`.
+4. Installation de **`linux-modules-extra-raspi`** (fournit le module noyau `zram` sur Ubuntu 24.04 Raspberry Pi) + **`zram-tools`** (swap compressé en RAM, suppression de `/swapfile` uniquement une fois `zram` actif ; si un `sudo reboot` est requis après l'installation du module noyau, le script l'indique explicitement).
 5. Suppression du cache `apt` après installation (`apt-get clean && apt-get autoremove -y`).
 
 ---
@@ -82,23 +82,23 @@ Adapter `rpi_bridge/config/hosts.example` et ajouter la ligne du robot dans `/et
 ## 5. Lancement et contrôle de la passerelle
 
 ```bash
-cd ~/ros1-ros2-gateway/rpi_bridge/docker
+cd ~/ros1-ros2-gateway
 
-# Copier et adapter la configuration (jamais commitée sur Git)
-cp ../../.env.example .env
+# Copier et adapter la configuration unique à la racine du dépôt (jamais commitée sur Git)
+cp .env.example .env
 nano .env
 
 # Télécharger l'image ARM64 pré-compilée (ZERO colcon sur la Pi !)
-docker compose pull
+docker compose -f rpi_bridge/docker/docker-compose.yml pull
 
-# Mode 100 % générique (Couche 1 + Watchdog)
-docker compose up -d
+# Mode 100 % générique (Couche 1 + Watchdog ; lit automatiquement ./.env)
+docker compose -f rpi_bridge/docker/docker-compose.yml up -d
 
 # Mode avec façade optionnelle Niryo Ned (Couche 1 + Couche 2 + Watchdog)
-docker compose --profile ned up -d
+docker compose -f rpi_bridge/docker/docker-compose.yml --profile ned up -d
 
-# Contrôle complet (bridge, topics, CPU/RAM, espace SD libre)
-bash ../scripts/healthcheck.sh
+# Contrôle complet (bridge, topics, Watchdog, CPU/RAM, espace SD libre)
+bash rpi_bridge/scripts/healthcheck.sh
 ```
 
 ## 6. Hygiène microSD 16 Go (règles d'or)

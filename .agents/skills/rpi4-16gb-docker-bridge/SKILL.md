@@ -13,14 +13,14 @@ description: Règles impératives pour construire, configurer et exploiter la pa
   - Rotation Docker obligatoire sur chaque service Compose : `driver: json-file`, `max-size: "10m"`, `max-file: "3"`.
   - `systemd-journald` plafonné (`SystemMaxUse=50M`).
   - **Aucun `rosbag` / `.mcap` enregistré sur la SD de la Pi** : tout enregistrement se fait côté PC Windows (`ros2bagwriter` / `ros2bagrecorder`).
-  - **Swap en RAM compressée (`zram`)** au lieu d'un swapfile sur SD, pour absorber les pics mémoire sur RPi 4 2 Go ou 4 Go sans user la flash.
+  - **Swap en RAM compressée (`zram`)** au lieu d'un swapfile sur SD (`linux-modules-extra-raspi` + `zram-tools` obligatoires sur Ubuntu Server 24.04 RPi 4), pour absorber les pics mémoire sur RPi 4 2 Go ou 4 Go sans user la flash.
 
 ## 2. Parité ROS 2 & Cross-Build ARM64
 
 - **Parité stricte :** MATLAB R2026b embarque **ROS 2 Jazzy** (`Fast-DDS 2.14.5`). L'image Docker de la RPi 4 doit exécuter **ROS 2 Jazzy** (`ros:jazzy-ros-base-noble`) couplé aux paquets binaires ARM64 **ROS One** (`https://ros.packages.techfak.net`, `/opt/ros/one`, compatible protocole ROS 1 Noetic).
 - **Multi-stage obligatoire :**
-  - Stage `builder` : compile uniquement `ros1_bridge` en `Release` avec parallélisme borné (`--parallel-workers 2` sous QEMU/WSL2).
-  - Stage `runtime` : ne copie que `/opt/bridge_ws/install` et les bibliothèques runtime strictement nécessaires (aucun compilateur `g++`, aucun dossier `build/` ou `src/`).
+  - Stage `builder` : applique `docker/patches/ros1_bridge_jazzy_roso.patch` (compatibilité Jazzy `get_message_typesupport_handle`, `std::vector<bool>` GCC 13, anti-loopback `getName()`), compile `ros1_bridge` en `Release` avec `-DCMAKE_CXX_STANDARD=17` et parallélisme borné (`MAKEFLAGS="-j2"` sous QEMU/WSL2).
+  - Stage `runtime` : ne copie que `/opt/bridge_ws/install` et les bibliothèques runtime strictement nécessaires (aucun compilateur `g++`, aucun `ros-one-ros-base` complet / `roslisp`, aucun dossier `build/` ou `src/`).
 - **Stratégie de build :**
   1. Prioritaire : GitHub Actions runner ARM64 natif (`ubuntu-24.04-arm`) publiant sur GHCR (`docker pull` sur la Pi).
   2. Secours local : `docker buildx build --platform linux/arm64` depuis Docker Desktop Windows (WSL 2 plafonné à 6 Go RAM dans `.wslconfig`).

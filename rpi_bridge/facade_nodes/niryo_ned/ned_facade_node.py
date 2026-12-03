@@ -5,8 +5,13 @@ Traduit les services/messages propriétaires Niryo Ned (ROS 1) en interfaces
 ROS 2 100 % standards (`std_srvs/Trigger`, `std_srvs/SetBool`, `std_msgs/String` JSON)
 afin que MATLAB R2026b sous Windows n'ait jamais besoin de `ros2genmsg`.
 
-Note : La logique métier (conversion JSON, codes statut Niryo, validation) est
-découplée des imports ROS afin d'être testable unitairement hors Raspberry Pi.
+Architecture anti-conflit Python :
+  - Ce processus tourne en ROS 2 Jazzy (`rclpy`, `std_msgs`, `std_srvs`).
+  - Les appels ROS 1 (`rospy` + `niryo_ros1_types.py`) et l'abonnement live à
+    `/niryo_robot_status/robot_status` sont isolés dans `ros1_ned_worker.py`
+    lancé sous `/opt/ros/one/setup.bash` pur (zéro collision `std_msgs` ROS 1/2).
+  - La logique métier (conversion JSON, codes statut, détection de fraîcheur)
+    est découplée des imports ROS pour rester testable unitairement hors Pi.
 """
 
 from __future__ import annotations
@@ -14,9 +19,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 LOG = logging.getLogger("gateway.ned_facade")
@@ -48,6 +56,7 @@ NIRYO_STATUS_LABELS: dict[int, str] = {
 
 NIRYO_CALIBRATE_AUTO = 1
 NIRYO_CALIBRATE_MANUAL = 2
+NIRYO_COMMAND_SUCCESS = 1
 
 
 @dataclass(frozen=True)
@@ -61,6 +70,7 @@ class NormalizedNedStatus:
     out_of_bounds: bool
     rpi_overheating: bool
     is_healthy: bool
+    source_fresh: bool = True
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
@@ -72,13 +82,20 @@ def normalize_robot_status(
     out_of_bounds: bool = False,
     rpi_overheating: bool = False,
     now: float | None = None,
+    source_fresh: bool = True,
 ) -> NormalizedNedStatus:
     """Convertit un état Niryo RobotStatus brut en structure normalisée JSON."""
     ts = time.time() if now is None else float(now)
     code = int(robot_status)
     label = NIRYO_STATUS_LABELS.get(code, f"UNMAPPED_{code}")
-    # Sain si aucun code d'erreur négatif, pas d'ESTOP (13), pas hors limites ni surchauffe
-    is_healthy = (code >= 5) and (code != 13) and (not out_of_bounds) and (not rpi_overheating)
+    # Sain uniquement si source fraîche, pas d'erreur (< 5), pas d'ESTOP (13), pas hors limites/surchauffe
+    is_healthy = (
+        bool(source_fresh)
+        and (code >= 5)
+        and (code != 13)
+        and (not out_of_bounds)
+        and (not rpi_overheating)
+    )
     return NormalizedNedStatus(
         timestamp_unix=round(ts, 3),
         robot_status=code,
@@ -87,7 +104,70 @@ def normalize_robot_status(
         out_of_bounds=bool(out_of_bounds),
         rpi_overheating=bool(rpi_overheating),
         is_healthy=is_healthy,
+        source_fresh=bool(source_fresh),
     )
+
+
+def parse_worker_service_json(stdout_text: str, stderr_text: str, returncode: int) -> tuple[bool, str]:
+    """Analyse la réponse JSON du worker ROS 1 en vérifiant CommandStatus == 1."""
+    raw = (stdout_text or "").strip()
+    if raw:
+        last_line = raw.splitlines()[-1]
+        try:
+            data = json.loads(last_line)
+            if isinstance(data, dict) and "success" in data:
+                status_code = data.get("status")
+                ok = bool(data["success"]) and (status_code is None or int(status_code) == NIRYO_COMMAND_SUCCESS)
+                msg = str(data.get("message") or "").strip()
+                if not ok and status_code is not None and f"status={status_code}" not in msg:
+                    msg = f"{msg} (CommandStatus={status_code})" if msg else f"CommandStatus={status_code}"
+                return format_service_result(ok, msg)
+        except (ValueError, TypeError):
+            pass
+    err = (stderr_text or stdout_text).strip() or f"Worker exit code {returncode}"
+    return format_service_result(False, err)
+
+
+class NedStatusTracker:
+    """Suit le dernier RobotStatus réel reçu (ne fabrique jamais un faux STANDBY)."""
+
+    def __init__(self, stale_timeout_sec: float = 5.0) -> None:
+        if stale_timeout_sec <= 0.0:
+            raise ValueError("stale_timeout_sec must be strictly positive")
+        self.stale_timeout_sec = float(stale_timeout_sec)
+        self._last_mono: float | None = None
+        self._last_raw: dict[str, Any] | None = None
+
+    def update(self, raw_payload: dict[str, Any], mono_now: float) -> None:
+        self._last_raw = dict(raw_payload)
+        self._last_mono = float(mono_now)
+
+    def current_status(self, mono_now: float, unix_now: float | None = None) -> NormalizedNedStatus:
+        if self._last_raw is None or self._last_mono is None:
+            return normalize_robot_status(
+                robot_status=0,
+                robot_message="En attente de /niryo_robot_status/robot_status (ROS 1)",
+                now=unix_now,
+                source_fresh=False,
+            )
+        age = max(0.0, float(mono_now) - self._last_mono)
+        if age > self.stale_timeout_sec:
+            return normalize_robot_status(
+                robot_status=0,
+                robot_message=f"Flux /niryo_robot_status/robot_status expiré ({age:.1f}s > {self.stale_timeout_sec:.1f}s)",
+                out_of_bounds=bool(self._last_raw.get("out_of_bounds", False)),
+                rpi_overheating=bool(self._last_raw.get("rpi_overheating", False)),
+                now=unix_now,
+                source_fresh=False,
+            )
+        return normalize_robot_status(
+            robot_status=int(self._last_raw.get("robot_status", 0)),
+            robot_message=str(self._last_raw.get("robot_message", "")),
+            out_of_bounds=bool(self._last_raw.get("out_of_bounds", False)),
+            rpi_overheating=bool(self._last_raw.get("rpi_overheating", False)),
+            now=unix_now,
+            source_fresh=True,
+        )
 
 
 def format_service_result(success: bool, message: str) -> tuple[bool, str]:
@@ -131,8 +211,17 @@ class NedFacadeBridgeCore:
             return format_service_result(False, f"Stop command error: {exc}")
 
 
+def _ros1_worker_cmd(args: list[str]) -> list[str]:
+    """Construit la commande lançant ros1_ned_worker.py dans un environnement ROS 1 pur."""
+    worker_path = str(Path(__file__).resolve().parent / "ros1_ned_worker.py")
+    entrypoint = "/opt/gateway/entrypoint.sh"
+    if os.path.isfile(entrypoint):
+        return [entrypoint, "ros1", "python3", worker_path, *args]
+    return ["bash", "-c", 'source /opt/ros/one/setup.bash && exec python3 "$@"', "_", worker_path, *args]
+
+
 def _run_ros_node() -> int:
-    """Point d'entrée ROS 2 + ROS 1 exécuté dans le conteneur RPi 4."""
+    """Point d'entrée ROS 2 + worker ROS 1 isolé exécuté dans le conteneur RPi 4."""
     try:
         import rclpy
         from rclpy.node import Node
@@ -143,13 +232,14 @@ def _run_ros_node() -> int:
         LOG.error("rclpy introuvable (%s). Exécuter dans le conteneur ROS 2 Jazzy.", exc)
         return 1
 
-    # Les types ROS 1 Niryo ne sont pas embarqués dans l'image générique de Couche 1 :
-    # on utilise un client générique via subprocess rosservice / rostopic (zéro couplage
-    # de compilation avec niryo_robot_msgs dans le Dockerfile générique !).
-    import subprocess
+    stale_timeout = float(os.environ.get("NED_STATUS_TIMEOUT_SEC", "5.0"))
+    tracker = NedStatusTracker(stale_timeout_sec=stale_timeout)
+    tracker_lock = threading.Lock()
+    stop_event = threading.Event()
 
-    def _call_ros1_service(service_name: str, yaml_args: str, timeout_s: float = 15.0) -> tuple[bool, str]:
-        cmd = ["rosservice", "call", service_name, yaml_args]
+    def _call_worker(action: str, arg: str | None = None, timeout_s: float = 15.0) -> tuple[bool, str]:
+        cli_args = ["call-service", action] + ([arg] if arg is not None else [])
+        cmd = _ros1_worker_cmd(cli_args)
         try:
             proc = subprocess.run(
                 cmd,
@@ -159,23 +249,56 @@ def _run_ros_node() -> int:
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return False, f"Timeout ({timeout_s}s) sur {service_name}"
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout).strip()
-            return False, f"Échec ROS 1 {service_name}: {err}"
-        return True, (proc.stdout.strip() or f"{service_name} exécuté")
+            return False, f"Timeout ({timeout_s}s) sur action Niryo '{action}'"
+        except OSError as exc:
+            return False, f"Impossible de lancer le worker ROS 1 ({exc})"
+        return parse_worker_service_json(proc.stdout, proc.stderr, proc.returncode)
+
+    def _status_watcher_loop() -> None:
+        while not stop_event.is_set():
+            proc: subprocess.Popen[str] | None = None
+            try:
+                proc = subprocess.Popen(
+                    _ros1_worker_cmd(["watch-status"]),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                )
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    if stop_event.is_set():
+                        break
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        payload = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(payload, dict) and "robot_status" in payload:
+                        with tracker_lock:
+                            tracker.update(payload, time.monotonic())
+            except Exception as exc:
+                LOG.warning("Watcher ROS 1 /niryo_robot_status/robot_status interrompu : %s", exc)
+            finally:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+            if not stop_event.is_set():
+                stop_event.wait(2.0)
 
     core = NedFacadeBridgeCore(
-        calibrate_fn=lambda mode: _call_ros1_service(
-            "/niryo_robot/joints_interface/calibrate_motors", f"{{value: {mode}}}", timeout_s=45.0
-        ),
-        learning_mode_fn=lambda state: _call_ros1_service(
-            "/niryo_robot/learning_mode/activate", f"{{value: {'true' if state else 'false'}}}", timeout_s=10.0
-        ),
-        stop_fn=lambda: _call_ros1_service(
-            "/niryo_robot_arm_commander/stop_command", "{}", timeout_s=5.0
-        ),
+        calibrate_fn=lambda mode: _call_worker("calibrate", str(mode), timeout_s=45.0),
+        learning_mode_fn=lambda state: _call_worker("learning_mode", "true" if state else "false", timeout_s=10.0),
+        stop_fn=lambda: _call_worker("stop", None, timeout_s=5.0),
     )
+
+    watcher_thread = threading.Thread(target=_status_watcher_loop, name="ned-ros1-status-watcher", daemon=True)
+    watcher_thread.start()
 
     rclpy.init()
 
@@ -192,10 +315,10 @@ def _run_ros_node() -> int:
             self.create_service(Trigger, "/gateway/ned/calibrate", self._srv_calibrate)
             self.create_service(SetBool, "/gateway/ned/learning_mode", self._srv_learning_mode)
             self.create_service(Trigger, "/gateway/ned/stop", self._srv_stop)
-            self.create_timer(2.0, self._publish_heartbeat_status)
+            self.create_timer(1.0, self._publish_status)
             self.get_logger().info(
-                "Façade Couche 2 Niryo Ned active (ROS_MASTER_URI=%s)"
-                % os.environ.get("ROS_MASTER_URI", "<unset>")
+                "Façade Couche 2 Niryo Ned active (ROS_MASTER_URI=%s, status_timeout=%.1fs)"
+                % (os.environ.get("ROS_MASTER_URI", "<unset>"), stale_timeout)
             )
 
         def _srv_calibrate(self, _req: Any, resp: Any) -> Any:
@@ -210,11 +333,9 @@ def _run_ros_node() -> int:
             resp.success, resp.message = core.handle_stop()
             return resp
 
-        def _publish_heartbeat_status(self) -> None:
-            status = normalize_robot_status(
-                robot_status=6,
-                robot_message="Facade active (mode bridge standard)",
-            )
+        def _publish_status(self) -> None:
+            with tracker_lock:
+                status = tracker.current_status(time.monotonic())
             msg = String()
             msg.data = status.to_json()
             self._status_pub.publish(msg)
@@ -225,6 +346,7 @@ def _run_ros_node() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        stop_event.set()
         node.destroy_node()
         rclpy.shutdown()
     return 0

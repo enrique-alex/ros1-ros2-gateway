@@ -5,21 +5,27 @@ function summary = monitor_joint_states(varargin)
 %   summary = monitor_joint_states('Connection', conn, 'DurationSec', 10, 'Headless', true)
 %
 %   Double mode d'affichage 3D :
-%     - Si Robotics System Toolbox (importrobot) est installée : charge matlab_client/urdf/niryo_ned.urdf.
-%     - Sinon (cas vérifié sur ce poste R2026b) : calcule la cinématique directe 3D exacte
-%       en pur MATLAB à partir des transformations URDF du Niryo Ned + courbes 6 axes.
+%     - Si Robotics System Toolbox (importrobot) est installée : charge le modèle STL
+%       local (si synchronisé via sync_urdf_from_refs.ps1) sinon matlab_client/urdf/niryo_ned.urdf.
+%     - Sinon (portabilité poste binôme) : calcule la cinématique directe 3D exacte en
+%       pur MATLAB à partir des transformations URDF du Niryo Ned + courbes 6 axes.
 
     p = inputParser;
     addParameter(p, 'Connection', [], @(x) isempty(x) || isstruct(x));
-    addParameter(p, 'DurationSec', 10.0, @(x) isnumeric(x) && isscalar(x) && x > 0);
-    addParameter(p, 'TimeoutSec', 2.0, @(x) isnumeric(x) && isscalar(x) && x > 0);
+    addParameter(p, 'DurationSec', 10.0, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0);
+    addParameter(p, 'TimeoutSec', 2.0, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0);
     addParameter(p, 'Headless', false, @(x) islogical(x) || isnumeric(x));
+    addParameter(p, 'JointNames', {'joint_1'; 'joint_2'; 'joint_3'; 'joint_4'; 'joint_5'; 'joint_6'}, ...
+        @(x) iscellstr(x) || isstring(x));
+    addParameter(p, 'MaxGuiFps', 10.0, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0);
     parse(p, varargin{:});
 
     conn = p.Results.Connection;
     durationSec = double(p.Results.DurationSec);
     timeoutSec = double(p.Results.TimeoutSec);
     headless = logical(p.Results.Headless);
+    expectedJoints = cellstr(string(p.Results.JointNames(:)));
+    minDrawPeriod = 1.0 / double(p.Results.MaxGuiFps);
 
     ownsConn = isempty(conn);
     if ownsConn
@@ -28,9 +34,16 @@ function summary = monitor_joint_states(varargin)
     end
 
     useRst = (exist('importrobot', 'file') == 2 || exist('importrobot', 'file') == 6);
-    urdfPath = fullfile(fileparts(fileparts(mfilename('fullpath'))), 'urdf', 'niryo_ned.urdf');
+    urdfDir = fullfile(fileparts(fileparts(mfilename('fullpath'))), 'urdf');
+    stlUrdfPath = fullfile(urdfDir, 'meshes', 'ned', 'niryo_ned_stl.urdf');
+    baseUrdfPath = fullfile(urdfDir, 'niryo_ned.urdf');
+    urdfPath = baseUrdfPath;
+    if isfile(stlUrdfPath)
+        urdfPath = stlUrdfPath;
+    end
+
     robotModel = [];
-    if useRst && isfile(urdfPath)
+    if useRst && isfile(urdfPath) && numel(expectedJoints) == 6
         try
             robotModel = importrobot(urdfPath, 'DataFormat', 'column');
         catch
@@ -40,8 +53,10 @@ function summary = monitor_joint_states(varargin)
         useRst = false;
     end
 
-    % Initialisation graphique uniquement hors mode headless
+    % Initialisation graphique COMPLÈTE + flush drawnow AVANT la boucle receive()
+    % (évite le blocage initial de la file graphique CEF/R2026b pendant receive)
     fig = [];
+    nPlot = min(6, numel(expectedJoints));
     if ~headless
         fig = figure('Name', 'ros1-ros2-gateway — Supervision Temps Réel', ...
             'Color', 'w', 'Position', [100 100 1120 520]);
@@ -51,16 +66,26 @@ function summary = monitor_joint_states(varargin)
         grid(axPlot, 'on');
         xlabel(axPlot, 'Temps (s)');
         ylabel(axPlot, 'Angle articulaire (deg)');
-        title(axPlot, 'Positions /joint\_states (6 axes)');
-        colors = lines(6);
-        hLines = gobjects(6, 1);
-        for j = 1:6
+        title(axPlot, sprintf('Positions /joint\\_states (%d axes)', nPlot));
+        colors = lines(nPlot);
+        hLines = gobjects(nPlot, 1);
+        for j = 1:nPlot
             hLines(j) = animatedline(axPlot, 'Color', colors(j, :), 'LineWidth', 1.4, ...
-                'DisplayName', sprintf('joint_%d', j));
+                'DisplayName', strrep(expectedJoints{j}, '_', '\_'));
         end
         legend(axPlot, 'Location', 'northeast');
 
-        if ~useRst
+        if useRst
+            show(robotModel, zeros(6, 1), 'Parent', ax3d, ...
+                'PreservePlot', false, 'FastUpdate', true, 'Frames', 'off');
+            axis(ax3d, [-0.55 0.55 -0.55 0.55 0 0.65]);
+            view(ax3d, 135, 25);
+            title(ax3d, 'Jumeau 3D URDF (Robotics System Toolbox)');
+            % Warm-up FastUpdate (initialise les hgtransform avant la boucle temps réel)
+            drawnow;
+            show(robotModel, zeros(6, 1), 'Parent', ax3d, ...
+                'PreservePlot', false, 'FastUpdate', true, 'Frames', 'off');
+        else
             pts0 = computeNedForwardKinematics(zeros(6, 1));
             hArm = plot3(ax3d, pts0(1, :), pts0(2, :), pts0(3, :), '-o', ...
                 'LineWidth', 3.0, 'MarkerSize', 6, 'Color', [0.05 0.25 0.55], ...
@@ -71,9 +96,11 @@ function summary = monitor_joint_states(varargin)
             xlabel(ax3d, 'X (m)'); ylabel(ax3d, 'Y (m)'); zlabel(ax3d, 'Z (m)');
             title(ax3d, 'Jumeau 3D Cinématique (Pur MATLAB — URDF Ned)');
         end
+        drawnow;
     end
 
     tStart = tic;
+    tLastDraw = tic;
     sampleCount = 0;
     lastQ = zeros(6, 1);
     lastTcp = [0; 0; 0];
@@ -94,27 +121,26 @@ function summary = monitor_joint_states(varargin)
 
         tRel = toc(tStart);
         sampleCount = sampleCount + 1;
-        q = double(msg.position(:));
-        if numel(q) < 6
-            q = [q; zeros(6 - numel(q), 1)];
-        else
-            q = q(1:6);
-        end
-        lastQ = q;
-        pts = computeNedForwardKinematics(q);
+        q = extractOrderedPositions(msg, expectedJoints);
+        q6 = zeros(6, 1);
+        q6(1:min(6, numel(q))) = q(1:min(6, numel(q)));
+        lastQ = q6;
+        pts = computeNedForwardKinematics(q6);
         lastTcp = pts(:, end);
 
-        if ~headless && mod(sampleCount, 2) == 0
-            qDeg = rad2deg(q);
-            for j = 1:6
+        if ~headless && toc(tLastDraw) >= minDrawPeriod
+            qDeg = rad2deg(q(1:nPlot));
+            for j = 1:nPlot
                 addpoints(hLines(j), tRel, qDeg(j));
             end
             if useRst
-                show(robotModel, q, 'Parent', ax3d, 'PreservePlot', false, 'FastUpdate', true);
+                show(robotModel, q6, 'Parent', ax3d, ...
+                    'PreservePlot', false, 'FastUpdate', true, 'Frames', 'off');
             else
                 set(hArm, 'XData', pts(1, :), 'YData', pts(2, :), 'ZData', pts(3, :));
             end
             drawnow limitrate;
+            tLastDraw = tic;
         end
     end
 
@@ -125,10 +151,33 @@ function summary = monitor_joint_states(varargin)
         'MeanRateHz', sampleCount / max(elapsed, eps), ...
         'LastJointRad', lastQ, ...
         'LastTcpMeters', lastTcp, ...
-        'UsedRoboticsSystemToolbox', useRst);
+        'UsedRoboticsSystemToolbox', useRst, ...
+        'UrdfPath', urdfPath);
 
     fprintf('[monitor_joint_states] Terminé : %d échantillons (%.1f Hz), TCP=[%.3f, %.3f, %.3f] m.\n', ...
         summary.SampleCount, summary.MeanRateHz, lastTcp(1), lastTcp(2), lastTcp(3));
+end
+
+function q = extractOrderedPositions(msg, expectedJoints)
+    nExp = numel(expectedJoints);
+    q = zeros(nExp, 1);
+    rawPos = double(msg.position(:));
+    if ~isempty(msg.name) && numel(msg.name) == numel(rawPos)
+        matched = 0;
+        for k = 1:nExp
+            idx = find(strcmp(msg.name, expectedJoints{k}), 1);
+            if ~isempty(idx)
+                q(k) = rawPos(idx);
+                matched = matched + 1;
+            end
+        end
+        if matched > 0
+            return;
+        end
+    end
+    % Fallback positionnel pour robots ROS 1 génériques utilisant d'autres noms d'axes
+    nCopy = min(nExp, numel(rawPos));
+    q(1:nCopy) = rawPos(1:nCopy);
 end
 
 function pts = computeNedForwardKinematics(q)

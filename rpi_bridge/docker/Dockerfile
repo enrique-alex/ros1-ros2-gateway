@@ -27,6 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gnupg \
     pkg-config \
     python3-colcon-common-extensions \
+    python3-empy \
     ros-jazzy-action-msgs \
     ros-jazzy-common-interfaces \
     ros-jazzy-control-msgs \
@@ -58,20 +59,27 @@ RUN mkdir -p /etc/apt/keyrings \
     ros-one-trajectory-msgs \
     && rm -rf /var/lib/apt/lists/*
 
-# 3. Clonage et compilation C++ Release de ros1_bridge (interfaces standards uniquement)
+# 3. Clonage et patch de compatibilité Jazzy + ROS-O / GCC 13 (Ubuntu 24.04 Noble)
 WORKDIR /opt/bridge_ws
+COPY docker/patches/ros1_bridge_jazzy_roso.patch /tmp/ros1_bridge_jazzy_roso.patch
 RUN mkdir -p src \
-    && git clone --depth 1 --branch "${ROS1_BRIDGE_BRANCH}" "${ROS1_BRIDGE_REPO}" src/ros1_bridge
+    && git clone --depth 1 --branch "${ROS1_BRIDGE_BRANCH}" "${ROS1_BRIDGE_REPO}" src/ros1_bridge \
+    && git -C src/ros1_bridge apply /tmp/ros1_bridge_jazzy_roso.patch \
+    && rm -f /tmp/ros1_bridge_jazzy_roso.patch
 
+# 4. Compilation C++17 Release (Jazzy rclcpp exige C++17 ; zéro masquage d'erreur)
 RUN unset ROS_DISTRO \
     && source /opt/ros/one/setup.bash \
     && source /opt/ros/jazzy/setup.bash \
     && MAKEFLAGS="-j${PARALLEL_WORKERS}" colcon build \
        --packages-select ros1_bridge \
        --cmake-force-configure \
-       --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-    && strip --strip-unneeded /opt/bridge_ws/install/ros1_bridge/lib/*.so \
-       /opt/bridge_ws/install/ros1_bridge/lib/ros1_bridge/* || true
+       --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17 -DBUILD_TESTING=OFF \
+    && test -x /opt/bridge_ws/install/ros1_bridge/lib/ros1_bridge/parameter_bridge
+
+# 5. Allègement des symboles ELF uniquement (étape séparée pour ne jamais masquer un échec colcon)
+RUN find /opt/bridge_ws/install/ros1_bridge/lib -type f -executable \
+      ! -name "ros1_bridge_generate_factories" -exec strip --strip-unneeded {} + || true
 
 # ------------------------------------------------------------------------------
 # STAGE 2 : Runtime allégé (cible Raspberry Pi 4, microSD 16 Go)
@@ -81,7 +89,7 @@ FROM ros:jazzy-ros-base-noble AS runtime
 SHELL ["/bin/bash", "-o", "pipefail", "-o", "errexit", "-c"]
 ARG DEBIAN_FRONTEND=noninteractive
 
-# Paquets runtime strictement nécessaires (zéro g++, zéro cmake, zéro git)
+# Paquets runtime strictement nécessaires (zéro g++, zéro cmake, zéro git, zéro roslisp/geneus)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
@@ -106,8 +114,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get update && apt-get install -y --no-install-recommends \
     ros-one-common-msgs \
     ros-one-control-msgs \
-    ros-one-ros-base \
+    ros-one-roscpp \
+    ros-one-roslaunch \
+    ros-one-rosmaster \
     ros-one-rosparam \
+    ros-one-rospy \
+    ros-one-rosservice \
     ros-one-rostopic \
     ros-one-sensor-msgs \
     ros-one-std-srvs \
@@ -128,7 +140,7 @@ RUN chmod +x /opt/gateway/entrypoint.sh
 
 ENV RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
     ROS_DOMAIN_ID=42 \
-    BRIDGE_CONFIG_FILE=/config/bridge_topics.yaml \
+    BRIDGE_CONFIG_FILE=/opt/gateway/config/bridge_topics.yaml \
     PYTHONUNBUFFERED=1
 
 ENTRYPOINT ["/opt/gateway/entrypoint.sh"]

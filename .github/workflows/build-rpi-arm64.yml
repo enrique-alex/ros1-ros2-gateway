@@ -8,6 +8,13 @@ on:
       - "rpi_bridge/config/**"
       - "rpi_bridge/facade_nodes/**"
       - ".github/workflows/build-rpi-arm64.yml"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "rpi_bridge/docker/**"
+      - "rpi_bridge/config/**"
+      - "rpi_bridge/facade_nodes/**"
+      - ".github/workflows/build-rpi-arm64.yml"
   workflow_dispatch:
     inputs:
       push_image:
@@ -33,6 +40,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Normalize lowercase GHCR repository name
+        id: meta
+        run: |
+          echo "repo_lower=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "${GITHUB_OUTPUT}"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -54,7 +66,7 @@ jobs:
           build-args: |
             PARALLEL_WORKERS=2
           tags: |
-            ghcr.io/${{ github.repository }}:arm64-latest
-            ghcr.io/${{ github.repository }}:arm64-${{ github.sha }}
+            ghcr.io/${{ steps.meta.outputs.repo_lower }}:arm64-latest
+            ghcr.io/${{ steps.meta.outputs.repo_lower }}:arm64-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

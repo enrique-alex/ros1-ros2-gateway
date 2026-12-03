@@ -10,17 +10,17 @@ function envInfo = setup_ros2_env(varargin)
 
     p = inputParser;
     addParameter(p, 'Mode', 'local', @(x) any(validatestring(x, {'local', 'rpi'})));
-    addParameter(p, 'DomainID', 42, @(x) isnumeric(x) && isscalar(x) && x >= 0 && x <= 101);
-    addParameter(p, 'RMW', 'rmw_fastrtps_cpp', @(x) ischar(x) || isstring(x));
-    addParameter(p, 'RpiIP', '192.168.10.2', @(x) ischar(x) || isstring(x));
-    addParameter(p, 'LocalIP', '192.168.10.10', @(x) ischar(x) || isstring(x));
+    addParameter(p, 'DomainID', 42, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x >= 0 && x <= 101 && floor(x) == x);
+    addParameter(p, 'RMW', 'rmw_fastrtps_cpp', @(x) (ischar(x) || isstring(x)) && strlength(string(x)) > 0);
+    addParameter(p, 'RpiIP', '192.168.10.2', @(x) isValidIpv4(x));
+    addParameter(p, 'LocalIP', '192.168.10.10', @(x) isValidIpv4(x));
     parse(p, varargin{:});
 
     mode = char(validatestring(p.Results.Mode, {'local', 'rpi'}));
-    domainId = round(p.Results.DomainID);
+    domainId = double(p.Results.DomainID);
     rmw = char(p.Results.RMW);
-    rpiIP = char(p.Results.RpiIP);
-    localIP = char(p.Results.LocalIP);
+    rpiIP = char(strtrim(string(p.Results.RpiIP)));
+    localIP = char(strtrim(string(p.Results.LocalIP)));
 
     cfgDir = fileparts(mfilename('fullpath'));
     templateXml = fullfile(cfgDir, 'fastdds_windows.xml');
@@ -35,8 +35,10 @@ function envInfo = setup_ros2_env(varargin)
         if strcmp(localIP, '192.168.10.10') && strcmp(rpiIP, '192.168.10.2') && isfile(templateXml)
             xmlPath = templateXml;
         else
+            wlAddrs = unique({'127.0.0.1', localIP}, 'stable');
+            peerAddrs = unique({'127.0.0.1', rpiIP}, 'stable');
             xmlPath = fullfile(tempdir, sprintf('fastdds_matlab_rpi_d%d.xml', domainId));
-            xmlContent = buildFastDdsXml({'127.0.0.1', localIP}, {'127.0.0.1', rpiIP});
+            xmlContent = buildFastDdsXml(wlAddrs, peerAddrs);
             writeTextFile(xmlPath, xmlContent);
         end
     end
@@ -61,6 +63,20 @@ function envInfo = setup_ros2_env(varargin)
     if ~envInfo.HasRoboticsSystemToolbox
         fprintf('[setup_ros2_env] Info : Robotics System Toolbox absente -> fallback cinématique 3D pur MATLAB actif.\n');
     end
+end
+
+function tf = isValidIpv4(val)
+    tf = false;
+    if ~(ischar(val) || (isstring(val) && isscalar(val)))
+        return;
+    end
+    s = char(strtrim(string(val)));
+    toks = regexp(s, '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$', 'tokens', 'once');
+    if isempty(toks)
+        return;
+    end
+    octets = str2double(toks);
+    tf = all(~isnan(octets) & octets >= 0 & octets <= 255);
 end
 
 function xmlText = buildFastDdsXml(whitelistAddrs, peerAddrs)
@@ -105,6 +121,6 @@ function writeTextFile(filePath, textContent)
     if fid < 0
         error('setup_ros2_env:WriteFailed', 'Impossible d''écrire le profil XML : %s', filePath);
     end
-    cleaner = onCleanup(@() fclose(fid));
+    cleaner = onCleanup(@() fclose(fid)); %#ok<NASGU>
     fwrite(fid, textContent, 'char');
 end

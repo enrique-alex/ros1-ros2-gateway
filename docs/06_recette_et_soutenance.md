@@ -28,7 +28,7 @@
    - Débranchement câble Ethernet en direct → alerte watchdog < 1,5 s → reconnexion automatique.
 4. **Démonstration Live #3 — Preuve de généricité (2 min) :**
    - Bascule sur un second robot ROS 1 (ou banc `simulation_validation/`) en montrant que seul le YAML de configuration change, sans toucher au code C++ du bridge ni à MATLAB.
-5. **Résultats chiffrés & recul critique (1 min) :** graphes `benchmarks/` (fréquence, gigue, RTT, RAM RPi 4), limites identifiées (Actions ROS, absences RST/MEX) et perspectives (ROS 2 Zenoh, déploiement multi-robots).
+5. **Résultats chiffrés & recul critique (1 min) :** graphes `benchmarks/` (fréquence, gigue, RTT, RAM RPi 4), limites identifiées (Actions ROS dans `parameter_bridge`, absence compilateur C++ MEX sous Windows → zéro `ros2genmsg`) et perspectives (ROS 2 Zenoh, déploiement multi-robots).
 
 ### Plan de secours soutenance (anti-effet démo)
 - En cas d'indisponibilité du bras physique le jour J : bascule immédiate sur le banc Docker ROS 1 (`simulation_validation/`) sur la RPi 4 réelle (démontre la chaîne complète PC Windows ↔ Ethernet ↔ RPi 4 ARM64 ↔ ROS 1) + vidéo courte pré-enregistrée de la manipulation réelle sur le Niryo Ned.

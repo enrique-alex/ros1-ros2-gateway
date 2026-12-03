@@ -3,6 +3,7 @@
     Déploie rpi_bridge/ (et .env.example) depuis Windows vers la Raspberry Pi 4 via OpenSSH.
 .DESCRIPTION
     Conçu pour Windows sans dépendre de rsync (absent nativement sur ce poste) :
+    - Valide les paramètres SSH contre toute injection de commande.
     - Vérifie que les scripts *.sh ont bien des fins de ligne LF (pas CRLF).
     - Exclut les secrets (.env) par défaut sauf option explicite -IncludeEnv.
     - Transfère via tar.exe + ssh.exe (natifs Windows 11) et applique chmod +x sur la Pi.
@@ -12,15 +13,19 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[A-Za-z0-9._:-]+$')]
     [string]$RpiHost,
 
     [Parameter(Mandatory = $false)]
+    [ValidatePattern('^[A-Za-z0-9._-]+$')]
     [string]$RpiUser = "ubuntu",
 
     [Parameter(Mandatory = $false)]
+    [ValidateRange(1, 65535)]
     [int]$SshPort = 22,
 
     [Parameter(Mandatory = $false)]
+    [ValidatePattern('^(~\/)?[A-Za-z0-9._\/-]+$')]
     [string]$RemoteDir = "~/ros1-ros2-gateway",
 
     [switch]$IncludeEnv,
@@ -43,16 +48,16 @@ if (-not (Test-Path $RpiBridgeDir)) {
     throw "Dossier rpi_bridge introuvable : $RpiBridgeDir"
 }
 
-# 2. Garde-fou CRLF sur les scripts Linux (.sh)
+# 2. Garde-fou CRLF sur les scripts Linux (.sh) et patchs (.patch)
 $crlfFiles = @()
-Get-ChildItem -Path $RpiBridgeDir -Recurse -Filter "*.sh" | ForEach-Object {
+Get-ChildItem -Path $RpiBridgeDir -Recurse -File -Include "*.sh", "*.patch" | ForEach-Object {
     $raw = [System.IO.File]::ReadAllText($_.FullName)
     if ($raw.Contains("`r`n")) {
         $crlfFiles += $_.FullName
     }
 }
 if ($crlfFiles.Count -gt 0) {
-    throw "Fins de ligne CRLF détectées dans des scripts Linux (convertir en LF) :`n$($crlfFiles -join "`n")"
+    throw "Fins de ligne CRLF détectées dans des fichiers Linux (convertir en LF) :`n$($crlfFiles -join "`n")"
 }
 
 # 3. Liste des chemins relatifs à synchroniser (zéro secret par défaut)
@@ -76,7 +81,8 @@ if ($DryRun) {
 }
 
 # 4. Créer l'arborescence cible puis streamer l'archive tar par SSH
-$remoteCmd = "mkdir -p $RemoteDir && tar -xzf - -C $RemoteDir && chmod +x $RemoteDir/rpi_bridge/scripts/*.sh $RemoteDir/rpi_bridge/docker/entrypoint.sh"
+# Note : --warning=no-unknown-keyword supprime les avertissements PAX de bsdtar Windows sur GNU tar Linux
+$remoteCmd = "mkdir -p $RemoteDir && tar --warning=no-unknown-keyword -xzf - -C $RemoteDir && chmod +x $RemoteDir/rpi_bridge/scripts/*.sh $RemoteDir/rpi_bridge/docker/entrypoint.sh"
 
 Push-Location $RepoRoot
 try {

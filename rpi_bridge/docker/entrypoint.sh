@@ -1,18 +1,114 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Charger les environnements ROS 1 (ROS One), ROS 2 Jazzy et l'overlay ros1_bridge
-set +u
-source /opt/ros/one/setup.bash
-source /opt/ros/jazzy/setup.bash
-if [ -f /opt/bridge_ws/install/local_setup.bash ]; then
-  source /opt/bridge_ws/install/local_setup.bash
-fi
-set -u
-
 MODE="${1:-bridge}"
-BRIDGE_CONFIG_FILE="${BRIDGE_CONFIG_FILE:-/config/bridge_topics.yaml}"
+BRIDGE_CONFIG_FILE="${BRIDGE_CONFIG_FILE:-/opt/gateway/config/bridge_topics.yaml}"
 MASTER_WAIT_SEC="${ROS_MASTER_WAIT_SEC:-30}"
+
+source_ros1_only() {
+  set +u
+  # Garantir l'absence de shadowing Python par ROS 2 Jazzy
+  unset AMENT_PREFIX_PATH COLCON_PREFIX_PATH ROS_VERSION ROS_DISTRO
+  if [ -n "${PYTHONPATH:-}" ]; then
+    PYTHONPATH=$(printf '%s' "${PYTHONPATH}" | tr ':' '\n' | grep -v '^/opt/ros/jazzy' | paste -sd ':' - || true)
+    export PYTHONPATH
+  fi
+  source /opt/ros/one/setup.bash
+  set -u
+}
+
+source_ros2_only() {
+  set +u
+  source /opt/ros/jazzy/setup.bash
+  set -u
+}
+
+source_bridge_dual() {
+  set +u
+  source /opt/ros/one/setup.bash
+  source /opt/ros/jazzy/setup.bash
+  if [ -f /opt/bridge_ws/install/local_setup.bash ]; then
+    source /opt/bridge_ws/install/local_setup.bash
+  fi
+  set -u
+}
+
+configure_fastdds_profile() {
+  local base_xml="${FASTRTPS_DEFAULT_PROFILES_FILE:-}"
+  if [ -z "${base_xml}" ] || [ ! -f "${base_xml}" ]; then
+    return 0
+  fi
+
+  local rpi_ip="${RPI_IP:-}"
+  local win_ip="${WINDOWS_ETH_IP:-}"
+  # Si aucune surcharge IP n'est demandée ou si les IP correspondent déjà au modèle, conserver le fichier tel quel
+  if [ -z "${rpi_ip}" ] && [ -z "${win_ip}" ]; then
+    return 0
+  fi
+  rpi_ip="${rpi_ip:-192.168.10.2}"
+  win_ip="${win_ip:-192.168.10.10}"
+  if [ "${rpi_ip}" = "192.168.10.2" ] && [ "${win_ip}" = "192.168.10.10" ]; then
+    return 0
+  fi
+
+  local runtime_xml="/tmp/fastdds_rpi_runtime.xml"
+  python3 - "${rpi_ip}" "${win_ip}" "${runtime_xml}" <<'PY'
+import ipaddress
+import sys
+
+rpi_ip, win_ip, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+for label, addr in (("RPI_IP", rpi_ip), ("WINDOWS_ETH_IP", win_ip)):
+    try:
+        ipaddress.IPv4Address(addr)
+    except ValueError as exc:
+        raise SystemExit(f"[gateway][ERROR] Adresse IPv4 invalide pour {label}={addr!r}: {exc}")
+
+wl = ["127.0.0.1"] if rpi_ip == "127.0.0.1" else ["127.0.0.1", rpi_ip]
+peers = ["127.0.0.1"] if win_ip == "127.0.0.1" else ["127.0.0.1", win_ip]
+
+wl_xml = "\n".join(f"                <address>{a}</address>" for a in wl)
+peers_xml = "\n".join(
+    f"                    <locator>\n                        <udpv4>\n                            <address>{a}</address>\n                        </udpv4>\n                    </locator>"
+    for a in peers
+)
+
+xml = f"""<?xml version="1.0" encoding="UTF-8" ?>
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+    <transport_descriptors>
+        <transport_descriptor>
+            <transport_id>rpi_udp_unicast</transport_id>
+            <type>UDPv4</type>
+            <interfaceWhiteList>
+{wl_xml}
+            </interfaceWhiteList>
+        </transport_descriptor>
+    </transport_descriptors>
+    <participant profile_name="rpi_gateway_participant" is_default_profile="true">
+        <rtps>
+            <userTransports>
+                <transport_id>rpi_udp_unicast</transport_id>
+            </userTransports>
+            <useBuiltinTransports>false</useBuiltinTransports>
+            <builtin>
+                <discovery_config>
+                    <discoveryProtocol>SIMPLE</discoveryProtocol>
+                    <leaseDuration><sec>6</sec></leaseDuration>
+                    <leaseAnnouncement><sec>2</sec></leaseAnnouncement>
+                </discovery_config>
+                <initialPeersList>
+{peers_xml}
+                </initialPeersList>
+            </builtin>
+        </rtps>
+    </participant>
+</profiles>
+"""
+with open(out_path, "w", encoding="utf-8") as fh:
+    fh.write(xml)
+PY
+  export FASTRTPS_DEFAULT_PROFILES_FILE="${runtime_xml}"
+  export FASTDDS_DEFAULT_PROFILES_FILE="${runtime_xml}"
+}
 
 wait_for_ros1_master() {
   local elapsed=0
@@ -31,9 +127,11 @@ wait_for_ros1_master() {
 
 case "${MODE}" in
   bridge)
+    source_bridge_dual
+    configure_fastdds_profile
     echo "[gateway] Démarrage Couche 1 : ros1_bridge (parameter_bridge)"
     echo "[gateway] ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42} | RMW=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
-    echo "[gateway] FASTDDS XML=${FASTRTPS_DEFAULT_PROFILES_FILE:-<défaut>}"
+    echo "[gateway] FASTDDS XML=${FASTRTPS_DEFAULT_PROFILES_FILE:-<défaut>} (RPI_IP=${RPI_IP:-192.168.10.2}, WIN_IP=${WINDOWS_ETH_IP:-192.168.10.10})"
 
     wait_for_ros1_master || exit 1
 
@@ -49,17 +147,35 @@ case "${MODE}" in
     ;;
 
   watchdog)
-    echo "[gateway] Démarrage Watchdog réseau & fail-safe"
+    source_ros2_only
+    configure_fastdds_profile
+    echo "[gateway] Démarrage Watchdog réseau & fail-safe (FASTDDS XML=${FASTRTPS_DEFAULT_PROFILES_FILE:-<défaut>})"
     exec python3 /opt/gateway/facade_nodes/watchdog/network_watchdog.py
     ;;
 
   ned_facade)
-    echo "[gateway] Démarrage Couche 2 (optionnelle) : Façade Niryo Ned"
-    wait_for_ros1_master || exit 1
+    source_ros2_only
+    configure_fastdds_profile
+    echo "[gateway] Démarrage Couche 2 (optionnelle) : Façade Niryo Ned (ROS_MASTER_URI=${ROS_MASTER_URI:-<unset>})"
+    # Le worker ROS 1 de la façade tourne dans un sous-processus ROS One pur (zéro conflit PYTHONPATH avec Jazzy)
     exec python3 /opt/gateway/facade_nodes/niryo_ned/ned_facade_node.py
     ;;
 
+  ros1)
+    shift
+    source_ros1_only
+    exec "$@"
+    ;;
+
+  ros1_wait)
+    shift
+    source_ros1_only
+    wait_for_ros1_master || exit 1
+    exec "$@"
+    ;;
+
   *)
+    source_bridge_dual
     exec "$@"
     ;;
 esac
