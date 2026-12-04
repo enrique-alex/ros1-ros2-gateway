@@ -12,7 +12,7 @@ description: Règles réseau et compatibilité MATLAB R2026b ROS Toolbox (ROS 2 
 - **RMW par défaut :** `rmw_fastrtps_cpp` (ne pas mélanger avec `rmw_cyclonedds_cpp` sauf bascule synchronisée des deux côtés).
 - **Variable XML Fast DDS critique :** `fastrtps-2.14.dll` lit **`FASTRTPS_DEFAULT_PROFILES_FILE`** (et **NON** `FASTDDS_DEFAULT_PROFILES_FILE`, réservée à Fast DDS 3.x). Toujours définir `FASTRTPS_DEFAULT_PROFILES_FILE` avant de créer le premier `ros2node`.
 - **Zéro `ros2genmsg` :** aucun compilateur C++ MEX n'est configuré dans MATLAB. Toute l'interface avec le robot doit utiliser exclusivement les types standards natifs (`sensor_msgs/JointState`, `tf2_msgs/TFMessage`, `trajectory_msgs/JointTrajectory`, `std_msgs/*`, `std_srvs/*`, `geometry_msgs/*`).
-- **Jumeau 3D sans Robotics System Toolbox :** vérifier `exist('importrobot', 'file')` avant d'appeler `importrobot()`. Si Robotics System Toolbox n'est pas installé, basculer automatiquement sur le modèle cinématique direct pur MATLAB intégré à `monitor_joint_states.m`.
+- **Poste MATLAB unique (Enrique) :** tout `matlab_client/` s'exécute sur le PC Windows d'Enrique (`ROS Toolbox 26.2` + `Robotics System Toolbox 26.2` garantis → `importrobot()` toujours actif pour le Niryo Ned ; le fallback cinématique pur MATLAB sert aux robots génériques hors 6 axes). Le binôme valide sa partie `rpi_bridge/` / `simulation_validation/` sans MATLAB (CLI `ros2 topic`/`ros2 service` dans Docker).
 
 ## 2. Profil Fast DDS Unicast Windows (Anti-multicast & Multi-NIC)
 

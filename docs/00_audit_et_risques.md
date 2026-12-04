@@ -18,7 +18,7 @@ Statut global : **GO SOUS RÉSERVES TECHNIQUES MAÎTRISÉES** (3 écarts majeurs
 | **Réseau** | Pare-feu Windows | Activé sur `Domain`, `Private` et **`Public`** (Wi-Fi en Public) | **Fast DDS Unicast XML + profil Ethernet Privé obligatoires** |
 | **SSH** | OpenSSH Windows | `OpenSSH_for_Windows_9.5p2` (`ssh.exe`, `scp.exe` présents). `rsync` absent nativement. `ssh-agent` arrêté, `~/.ssh` sans clé | Déploiement PowerShell via `scp`/`tar\|ssh` ; générer une clé `ed25519` avant accès RPi 4 |
 | **MATLAB** | Installations | `R2026a` (minimale, sans ROS) et **`R2026b Update 1` (`26.2.0.3433840`)** | Toujours cibler `R2026b` |
-| **MATLAB** | Toolboxes (`ver`) | `MATLAB 26.2`, `MATLAB Copilot 26.2`, **`ROS Toolbox 26.2`**, **`Robotics System Toolbox 26.2`** (`importrobot` / `rigidBodyTree` vérifiés sur `niryo_ned.urdf`) | Complet pour ROS 2 + jumeau 3D URDF (fallback cinématique pur MATLAB conservé pour portabilité poste binôme) |
+| **MATLAB** | Toolboxes (`ver`) | `MATLAB 26.2`, `MATLAB Copilot 26.2`, **`ROS Toolbox 26.2`**, **`Robotics System Toolbox 26.2`** (`importrobot` / `rigidBodyTree` vérifiés sur `niryo_ned.urdf`) | Poste MATLAB unique du binôme : ROS 2 + jumeau 3D URDF (`importrobot`) garantis (fallback FK pur MATLAB conservé pour les robots génériques hors 6 axes de `TEST-08`) |
 | **MATLAB** | ROS 2 & RMW | **ROS 2 Jazzy Jalisco** (`rcl 9.2.3`, `common_interfaces 5.3.5`), RMW défaut **`rmw_fastrtps_cpp`**, **Fast-DDS `2.14.5`** (`fastrtps-2.14.dll`). CycloneDDS `0.10.5` aussi embarqué | **Écart majeur #2** : la RPi 4 **doit** tourner en **ROS 2 Jazzy** (pas Humble/Foxy) + variable **`FASTRTPS_DEFAULT_PROFILES_FILE`** vérifiée dans la DLL |
 | **MATLAB** | Compilateur C++ | `mex.getCompilerConfigurations('C++')` = **AUCUN** (MinGW GCC 15.2 de CLion non lié à MATLAB) | Confirme l'impératif **ZÉRO `ros2genmsg`** sous Windows |
 | **Docker / WSL** | WSL 2 & Docker | **WSL 2 installé** (`.wslconfig` = 6 Go RAM / 4 vCPU / 2 Go swap). **Docker Desktop 4.92.0** (`docker 29.8.0`, `buildx v0.37.1`) vérifié actif : plateforme native **`linux/amd64`** uniquement (sans `qemu-aarch64` binfmt pré-enregistré) | Confirme le build **ARM64 natif via GitHub Actions** (`ubuntu-24.04-arm`) + image **`amd64-latest`** pour le banc de simulation Windows |
@@ -101,8 +101,8 @@ L'énoncé initial envisageait de ponter l'action `control_msgs/FollowJointTraje
 
 **Chaîne de test locale à 2 niveaux (100 % opérationnelle dès aujourd'hui) :**
 1. **Niveau A — 100 % MATLAB (zéro Docker, zéro RPi) :** `mock_ned_local.m` publie `/joint_states` à 50 Hz, `/tf` et `/tf_static` (`TransientLocal`) en ROS 2 local (`ROS_DOMAIN_ID=42`), répond aux commandes `trajectory_msgs/JointTrajectory` par interpolation cosinus lisse, et permet de valider `connect_robot.m`, `monitor_joint_states.m`, `send_trajectory.m` et `benchmark_joint_states.m`.
-   - `monitor_joint_states.m` détecte automatiquement `exist('importrobot', 'file')` : il utilise le modèle URDF `importrobot('niryo_ned.urdf')` sur ce poste, et conserve un **jumeau cinématique 3D pur MATLAB** de secours si le PC du binôme ne dispose pas de Robotics System Toolbox.
-2. **Niveau B — Validation bridge & généricité (Docker local ou RPi 4) :** `simulation_validation/docker-compose.sim.yml` lance un robot ROS 1 générique (`roscore` + `mock_ros1_robot.py` ou `rosbag play`) connecté au même conteneur `ros1_bridge` que la production, prouvant l'agnosticité vis-à-vis de Niryo.
+   - `monitor_joint_states.m` charge directement le modèle URDF via `importrobot('niryo_ned.urdf')` (ou `niryo_ned_stl.urdf` après `sync_urdf_from_refs.ps1`) sur ce poste MATLAB unique, et bascule sur un jumeau cinématique pur MATLAB pour les robots génériques hors 6 axes (`TEST-08`).
+2. **Niveau B — Validation bridge & généricité (100 % hors MATLAB, idéal pour le binôme) :** `simulation_validation/docker-compose.sim.yml` lance un robot ROS 1 générique (`roscore` + `mock_ros1_robot.py` ou `rosbag play`) connecté au même conteneur `ros1_bridge` que la production, vérifiable entièrement en CLI (`ros2 topic` / `ros2 service`) sans MATLAB.
 
 ---
 
@@ -110,7 +110,7 @@ L'énoncé initial envisageait de ponter l'action `control_msgs/FollowJointTraje
 
 | Décision | État | Action attendue |
 | --- | --- | --- |
-| Chemin local `C:\Projets\ros1-ros2-gateway` & `C:\Projets\_refs\` | Validé (cohérent avec `C:\Projets\` existant) | Créé localement |
-| Visibilité dépôt GitHub `enrique-alex/ros1-ros2-gateway` | **En attente de confirmation** | Confirmer **Privé** (avec ajout du binôme) ou **Public** (permet runner ARM64 GitHub gratuit + portfolio) avant `gh repo create` |
-| Robotics System Toolbox dans MATLAB R2026b | **Installée & vérifiée** (`importrobot` OK sur `niryo_ned.urdf`) | Fallback pur MATLAB conservé pour le PC du binôme |
+| Chemin local `C:\Projets\ros1-ros2-gateway` & `C:\Projets\_refs\` | **Validé & créé** | Workspace actif Antigravity |
+| Dépôt GitHub `enrique-alex/ros1-ros2-gateway` | **Créé en Public & synchronisé** | CI multi-arch ARM64 + AMD64 verte, images publiées sur GHCR |
+| Poste MATLAB unique (Enrique) | **Acté** (`R2026b` + `ROS Toolbox` + `Robotics System Toolbox`) | Enrique porte `matlab_client/` ; le binôme travaille 100 % hors MATLAB (`rpi_bridge/`, `simulation_validation/`, `docs/`) |
 | Clé SSH vers RPi 4 | À créer avant premier déploiement | `ssh-keygen -t ed25519 -C "ros1-ros2-gateway"` |

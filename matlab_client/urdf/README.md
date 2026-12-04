@@ -15,5 +15,5 @@ Cloné en lecture seule dans `C:\Projets\_refs\ned_ros` :
 
 ## Compatibilité Robotics System Toolbox
 
-- **Vérifié sur MATLAB R2026b :** `importrobot('matlab_client/urdf/niryo_ned.urdf', 'DataFormat', 'column')` charge proprement les 8 corps (`base_link` → `tool_link`) et les 6 axes révolutes (`joint_1`..`joint_6`).
-- **Portabilité poste binôme :** `monitor_joint_states.m` vérifie automatiquement `exist('importrobot', 'file')` et bascule sur un jumeau cinématique 3D pur MATLAB calibré sur les mêmes origines URDF si Robotics System Toolbox est absente.
+- **Poste MATLAB unique (Enrique, MATLAB R2026b) :** `Robotics System Toolbox 26.2` est installé et vérifié — `importrobot('matlab_client/urdf/niryo_ned.urdf', 'DataFormat', 'column')` (ou `meshes/ned/niryo_ned_stl.urdf` après `sync_urdf_from_refs.ps1`) charge directement les 8 corps (`base_link` → `tool_link`) et les 6 axes révolutes (`joint_1`..`joint_6`).
+- **Mode générique hors 6 axes (`TEST-08`) :** `monitor_joint_states.m` bascule automatiquement sur l'affichage cinématique pur MATLAB lorsque le robot cible n'expose pas les 6 axes du Niryo Ned.

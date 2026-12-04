@@ -45,14 +45,15 @@ gantt
 
 ## 3. Répartition claire du binôme
 
-Pour éviter les conflits Git et maximiser le parallélisme, chaque membre possède un périmètre principal avec revue croisée systématique par Pull Request :
+Le PC d'**Enrique** étant le seul poste équipé de **MATLAB R2026b (`ROS Toolbox` + `Robotics System Toolbox`)**, le découpage est pensé pour que **le binôme travaille à 100 % en autonomie sans jamais avoir besoin de MATLAB** (Docker, Linux/RPi 4, Python ROS 1/2, CLI `ros2 topic`/`ros2 service`, GitHub Actions et documentation), tout en gardant des revues croisées par Pull Request :
 
-| Domaine | **Binôme A — Embarqué & Bridge** | **Binôme B — MATLAB, Réseau DDS & Métrologie** |
+| Domaine | **Enrique — Client MATLAB, Réseau DDS Windows & Métrologie** | **Binôme — Embarqué RPi 4, Bridge Docker & Validation ROS 1/2 (0 % MATLAB)** |
 | --- | --- | --- |
-| **Périmètre principal** | `rpi_bridge/` (Docker ARM64, `bridge_topics.yaml`, scripts RPi 16 Go, façade Couche 2 Ned, watchdog) + `.github/workflows/` | `matlab_client/` (`setup_ros2_env.m`, Fast DDS Windows XML, `monitor_joint_states.m`, `send_trajectory.m`, `mock_ned_local.m`, benchmarks) |
-| **Co-responsabilité** | `simulation_validation/` (simulateur ROS 1 générique) | `docs/` (CdC, architecture réseau, recette, soutenance) |
-| **Intégration commune** | Tests croisés RPi 4 ↔ MATLAB sur Ethernet dédié, essais salle TP sur Niryo Ned, recette finale | Idem |
+| **Périmètre exclusif** | `matlab_client/` (`setup_ros2_env.m`, Fast DDS Windows XML, `connect_robot.m`, `monitor_joint_states.m` + URDF 3D, `send_trajectory.m`, `mock_ned_local.m`, `benchmark_joint_states.m`) | `rpi_bridge/` (Ubuntu Server RPi 4 16 Go, `audit_rpi.sh`, `setup_rpi.sh`, `healthcheck.sh`, `bridge_topics.yaml`, `fastdds_rpi.xml`, `Dockerfile`, `docker-compose.yml`, façade Couche 2 `niryo_ned/`, `watchdog/`) |
+| **Test autonome chez soi** | Exécute toute la chaîne MATLAB via `mock_ned_local.m` (sans RPi 4) ou contre le banc Docker local | Valide toute la chaîne `roscore` + robot générique + `ros1_bridge` + Watchdog + Façade Ned via `simulation_validation/docker-compose.sim.yml` et `ros2 topic`/`ros2 service` (sans MATLAB) |
+| **Co-responsabilité** | `benchmarks/` (métrologie Windows) + `docs/` (architecture DDS, CdCT) | `simulation_validation/` (banc générique + `rosbag`) + `.github/workflows/` + `docs/` (guide RPi 4, CdCF, recette) |
+| **Intégration commune** | Tests croisés RPi 4 ↔ PC Windows MATLAB sur Ethernet dédié, essais salle TP sur Niryo Ned, recette finale & soutenance | Idem |
 
 ### Rituels binôme
 - Point synchro 15 min avant chaque séance TP (vérification `git pull`, état RPi 4, objectifs du créneau).
-- Toute modification de `bridge_topics.yaml` ou `.env.example` est validée à deux avant merge sur `main`.
+- Toute modification de `bridge_topics.yaml`, des noms/QoS de topics ou de `.env.example` est validée à deux avant merge sur `main` (contrat d'interface entre le poste MATLAB et la RPi 4).

@@ -30,9 +30,9 @@
    - Le multicast UDP est-il filtré sur le réseau de l'école ? *(Notre profil Fast DDS Unicast nous immunise contre ce filtrage.)*
    - Avons-nous les droits d'accès SSH sur le Niryo Ned (ou au moins son IP et son hostname exact pour `/etc/hosts`) ?
 
-## 4. Licence MATLAB & livrables attendus
+## 4. Soutenance & livrables attendus
 
-7. **Licence campus Polytech Lille (poste binôme) :**
-   - Vérifier que le binôme a également accès à **ROS Toolbox** et **Robotics System Toolbox** sur sa licence campus (à défaut, notre fallback cinématique pur MATLAB assure la continuité).
-8. **Critères d'évaluation & soutenance :**
+7. **Poste de démonstration en soutenance :**
+   - Tout le client MATLAB R2026b (`ROS Toolbox` + `Robotics System Toolbox`) tourne sur notre PC portable Windows dédié : confirmer que nous pourrons le brancher en Ethernet sur le switch/RPi 4 le jour de la soutenance (prise secteur + vidéo-projecteur HDMI).
+8. **Critères d'évaluation & livrables :**
    - Quels indicateurs de performance sont attendus dans le rapport et la soutenance (fréquence minimale `/joint_states`, latence RTT max, temps de détection de coupure réseau, format des livrables) ?

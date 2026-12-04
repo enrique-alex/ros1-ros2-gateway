@@ -7,7 +7,7 @@ function summary = monitor_joint_states(varargin)
 %   Double mode d'affichage 3D :
 %     - Si Robotics System Toolbox (importrobot) est installée : charge le modèle STL
 %       local (si synchronisé via sync_urdf_from_refs.ps1) sinon matlab_client/urdf/niryo_ned.urdf.
-%     - Sinon (portabilité poste binôme) : calcule la cinématique directe 3D exacte en
+%     - Sinon (robots génériques hors 6 axes ou sans Robotics System Toolbox) : calcule la cinématique directe 3D exacte en
 %       pur MATLAB à partir des transformations URDF du Niryo Ned + courbes 6 axes.
 
     p = inputParser;

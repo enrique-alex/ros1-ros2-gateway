@@ -31,8 +31,11 @@ Vérifier systématiquement `git status` et `git diff --cached` :
 - **Interdit binaire / artefacts :** `*.asv`, `*.mex*`, `*.mat` lourds, `slprj/`, `*.bag`, `*.mcap`, `*.db3`, `*.dae` (37 Mo sur Ned !), `*.tar*`, `build/`, `install/`.
 - **Fins de ligne (Windows ↔ Linux) :** respecter `.gitattributes` (`eol=lf` obligatoire sur tous les `.sh`, `Dockerfile`, `.py`, `.yaml`, `.xml`). Vérifier qu'aucun script bash n'a de `\r\n` avant déploiement sur RPi 4.
 
-## 4. Rythme de synchronisation binôme
+## 4. Rythme de synchronisation binôme (1 seul poste MATLAB)
+
+- **Enrique** porte tout `matlab_client/` (`ROS Toolbox` + `Robotics System Toolbox` sur son PC Windows).
+- **Le binôme** travaille 100 % sans MATLAB sur `rpi_bridge/`, `simulation_validation/` (validation via `docker-compose.sim.yml` + CLI `ros2 topic`/`ros2 service`), CI et `docs/`.
 
 1. Avant de coder : `git checkout main && git pull --rebase origin main && git checkout -b feat/<sujet>`.
-2. Avant d'ouvrir la PR : exécuter les vérifications locales (syntaxe YAML/XML/Python/Bash, tests MATLAB en mode `local`).
-3. En PR : décrire brièvement ce qui a été testé (sur simulateur local vs sur RPi 4 / robot physique) et toute modification de `.env.example` ou `bridge_topics.yaml`.
+2. Avant d'ouvrir la PR : exécuter les vérifications de son périmètre (YAML/XML/Python/Bash + `docker-compose.sim.yml` côté binôme ; tests MATLAB en mode `local` côté Enrique).
+3. En PR : décrire brièvement ce qui a été testé (sur simulateur local vs sur RPi 4 / robot physique) et signaler explicitement toute modification du **contrat d'interface** (`bridge_topics.yaml`, QoS, noms de topics ou `.env.example`).
