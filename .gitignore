@@ -35,7 +35,7 @@ devel/
 simulation_validation/rosbags/*
 !simulation_validation/rosbags/.gitkeep
 
-# === Heavy 3D Meshes & Archives (keep Git lightweight) ===
+# === Heavy 3D Meshes, Twin Caches & Recordings (keep Git lightweight) ===
 *.dae
 *.tar
 *.tar.gz
@@ -43,7 +43,10 @@ simulation_validation/rosbags/*
 *.zip
 *.img
 *.xz
+*.mp4
 matlab_client/urdf/meshes/
+matlab_client/cache/
+matlab_client/recordings/
 
 # === Python ===
 __pycache__/
