@@ -17,7 +17,7 @@ x-logging: &sim-logging
 
 services:
   ros1_master_sim:
-    image: ${BRIDGE_IMAGE:-ros1-ros2-gateway:local}
+    image: ${BRIDGE_IMAGE:-ghcr.io/enrique-alex/ros1-ros2-gateway:amd64-latest}
     build:
       context: ../rpi_bridge
       dockerfile: docker/Dockerfile
@@ -34,7 +34,7 @@ services:
     logging: *sim-logging
 
   generic_ros1_robot:
-    image: ${BRIDGE_IMAGE:-ros1-ros2-gateway:local}
+    image: ${BRIDGE_IMAGE:-ghcr.io/enrique-alex/ros1-ros2-gateway:amd64-latest}
     container_name: sim_generic_ros1_robot
     network_mode: host
     depends_on:
@@ -53,7 +53,7 @@ services:
     logging: *sim-logging
 
   ros1_bridge_sim:
-    image: ${BRIDGE_IMAGE:-ros1-ros2-gateway:local}
+    image: ${BRIDGE_IMAGE:-ghcr.io/enrique-alex/ros1-ros2-gateway:amd64-latest}
     container_name: sim_ros1_bridge
     network_mode: host
     ipc: host
@@ -79,7 +79,7 @@ services:
     logging: *sim-logging
 
   watchdog_sim:
-    image: ${BRIDGE_IMAGE:-ros1-ros2-gateway:local}
+    image: ${BRIDGE_IMAGE:-ghcr.io/enrique-alex/ros1-ros2-gateway:amd64-latest}
     container_name: sim_gateway_watchdog
     network_mode: host
     ipc: host

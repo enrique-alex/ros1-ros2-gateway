@@ -21,7 +21,7 @@ Statut global : **GO SOUS RÉSERVES TECHNIQUES MAÎTRISÉES** (3 écarts majeurs
 | **MATLAB** | Toolboxes (`ver`) | `MATLAB 26.2`, `MATLAB Copilot 26.2`, **`ROS Toolbox 26.2`**, **`Robotics System Toolbox 26.2`** (`importrobot` / `rigidBodyTree` vérifiés sur `niryo_ned.urdf`) | Complet pour ROS 2 + jumeau 3D URDF (fallback cinématique pur MATLAB conservé pour portabilité poste binôme) |
 | **MATLAB** | ROS 2 & RMW | **ROS 2 Jazzy Jalisco** (`rcl 9.2.3`, `common_interfaces 5.3.5`), RMW défaut **`rmw_fastrtps_cpp`**, **Fast-DDS `2.14.5`** (`fastrtps-2.14.dll`). CycloneDDS `0.10.5` aussi embarqué | **Écart majeur #2** : la RPi 4 **doit** tourner en **ROS 2 Jazzy** (pas Humble/Foxy) + variable **`FASTRTPS_DEFAULT_PROFILES_FILE`** vérifiée dans la DLL |
 | **MATLAB** | Compilateur C++ | `mex.getCompilerConfigurations('C++')` = **AUCUN** (MinGW GCC 15.2 de CLion non lié à MATLAB) | Confirme l'impératif **ZÉRO `ros2genmsg`** sous Windows |
-| **Docker / WSL** | WSL 2 & Docker | **WSL 2 installé** (`docker-desktop`, `Ubuntu`, tous deux arrêtés, `.wslconfig` = 6 Go RAM / 4 vCPU / 2 Go swap). **Docker Desktop 4.92.0** (`docker 29.8.0`, **`buildx v0.37.1`**) installé mais démon arrêté | Build ARM64 disponible localement dès démarrage Docker Desktop, mais CI GitHub Actions fortement privilégiée |
+| **Docker / WSL** | WSL 2 & Docker | **WSL 2 installé** (`.wslconfig` = 6 Go RAM / 4 vCPU / 2 Go swap). **Docker Desktop 4.92.0** (`docker 29.8.0`, `buildx v0.37.1`) vérifié actif : plateforme native **`linux/amd64`** uniquement (sans `qemu-aarch64` binfmt pré-enregistré) | Confirme le build **ARM64 natif via GitHub Actions** (`ubuntu-24.04-arm`) + image **`amd64-latest`** pour le banc de simulation Windows |
 | **Git / GitHub** | CLI & Auth | `git 2.55.0`, `gh 2.104.0` connecté en `https` sur **`enrique-alex`** (scopes `repo`, `workflow`, `gist`, `read:org`) | Prêt pour création dépôt distant après validation visibilité |
 | **Antigravity** | IDE & Extensions | `Antigravity IDE 2.5.5` + CLI fonctionnelle. Complétée avec `redhat.vscode-yaml`, `redhat.vscode-xml`, `ms-azuretools.vscode-docker`, `charliermarsh.ruff`, `mathworks.language-matlab` (C/C++ déjà couvert par `clangd` + `cppdebug`) | Environnement léger et complet |
 | **Dossiers** | Arborescence locale | `C:\Projets\` existe déjà (contient `Portfolio`) | Emplacement retenu : `C:\Projets\ros1-ros2-gateway` et `C:\Projets\_refs\` |
@@ -52,12 +52,12 @@ Une carte microSD étiquetée « 16 Go » offre **~14,8 Gio utilisables**. Sans 
 | --- | --- | --- |
 | Ubuntu Server 24.04 LTS ARM64 headless | ~2,6 Gio | Pas de GUI, pas de snaps inutiles (`snapd` nettoyé) |
 | Docker Engine + Containerd | ~0,4 Gio | Installation officielle minimale (`docker-ce`, `compose-plugin`) |
-| Image runtime multi-stage `ros1-ros2-gateway` | ~1,3 Gio | Multi-stage strict (zéro `g++`, zéro `build/`, zéro `src/`) |
+| Image runtime multi-stage `ros1-ros2-gateway` | **1,72 Gio** *(mesuré : 347,3 Mo GHCR / 1,85 Go décompressé)* | Multi-stage strict (zéro `g++`, zéro `build/`, zéro `src/`, vérifié CI `#47233153489`) |
 | Façades Python (Ned + Watchdog) + scripts | ~0,15 Gio | Couche légère partagée sur la même base |
 | Logs Docker (`json-file`) + `journald` | <= 0,15 Gio | Docker `max-size: 10m`, `max-file: 3` (30 Mo max/service) ; `journald` `SystemMaxUse=50M` |
 | Swap sur carte SD | **0,0 Gio** | Remplacé par **`zram` en RAM** (zéro usure flash) |
 | Rosbags sur la Pi | **0,0 Gio** | Interdiction formelle ; enregistrement uniquement côté PC Windows |
-| **Total utilisé** | **~4,6 Gio** | **~10,2 Gio libres (~68 % de marge)** |
+| **Total utilisé** | **~5,0 Gio** | **~9,8 Gio libres (~66 % de marge)** |
 
 **Risque RAM (si RPi 4 = 2 Go ou 4 Go) :**
 - Premier boot : exécuter `rpi_bridge/scripts/audit_rpi.sh` pour relever la RAM réelle et vérifier l'absence de sous-alimentation (`vcgencmd get_throttled`, une alim < 5 V / 3 A fait chuter le CPU à 600 MHz et explose la gigue DDS).
