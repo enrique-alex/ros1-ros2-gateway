@@ -1,19 +1,16 @@
 classdef App < handle
 %APP Application principale du jumeau numérique industriel « NedTwin » (basée sur uifigure).
 %
-%   Implémente le socle P0 :
-%     - 100 % App Building programmatique (aucun binaire .mlapp).
-%     - 3 modes commutables à chaud sans redémarrer : LIVE, MOCK, REPLAY.
-%     - Modèle paramétrable Ned 1 ('ned') / Ned 2 ('ned2').
-%     - Boucle de rendu temps réel non bloquante par callbacks -> StateBuffer + timer 30 FPS
-%       (BusyMode = 'drop', aucun receive() bloquant dans le thread UI).
-%     - 6 jauges articulaires rapportées aux butées URDF (vert -> orange -> rouge) + courbes 10 s.
-%     - Arrêt d'urgence logiciel toujours visible (/gateway/ned/stop) et bannière de mode dégradé.
+%   Couvre P0 + Planification/Anticipation P1 (items 7, 8, 9) :
+%     - 3 modes commutables à chaud (LIVE, MOCK, REPLAY) et modèles (ned, ned2).
+%     - 3 robots superposés dans la même scène : Réel (STL), Consigne (bleu), Prévu (orange animé).
+%     - Programmation par démonstration (curseurs articulaires OU pose cartésienne IK),
+%       profils quintique / trapézoïdal, prévisualisation avant envoi et verrouillage SafetyGate 5/5.
 
     properties (SetAccess = private)
-        Figure                      % uifigure principale
-        Mode char = 'mock'          % 'live' | 'mock' | 'replay'
-        ModelKey char = 'ned'       % 'ned' | 'ned2'
+        Figure
+        Mode char = 'mock'
+        ModelKey char = 'ned'
         RpiIP char = '192.168.10.2'
         LocalIP char = '192.168.10.10'
         DomainID double = 42
@@ -21,6 +18,8 @@ classdef App < handle
         ModelSpec                   % nedtwin.RobotModelSpec
         Buffer                      % nedtwin.StateBuffer
         Health                      % nedtwin.GatewayHealth
+        SafetyGate                  % nedtwin.SafetyGate
+        Planner                     % nedtwin.TrajectoryPlanner
         Renderer                    % nedtwin.SceneRenderer
         Recorder                    % nedtwin.Recorder
 
@@ -36,25 +35,37 @@ classdef App < handle
         EstopButton
         StatusFooterLabel
 
-        % Zone 3D & contrôles caméra
         SceneAxes
         FramesCheck
 
-        % Panneau articulaire P0 (6 jauges + courbes glissantes)
         RightTabs
         TabJoints
+        TabPlanner
         GaugeAxes
-        GaugeBarPatches             % 6x1 patch
-        GaugeMarkers                % 6x1 line
-        GaugeValueLabels            % 6x1 uilabel
+        GaugeBarPatches
+        GaugeMarkers
+        GaugeValueLabels
         PlotAxes
-        JointCurveLines             % 6x1 line
+        JointCurveLines
 
-        % Contrôles Replay P0
+        % Widgets Onglet 2 : Planification & Porte de Sécurité
+        TargetSliders               % 6x1 uislider (deg)
+        TargetSpinners              % 6x1 uispinner (deg)
+        CartSpinners                % 6x1 uispinner [Xmm, Ymm, Zmm, Rdeg, Pdeg, Ydeg]
+        ProfileDropdown
+        DurationSpinner
+        DryRunCheck
+        SafetyCheckLabels           % 5x1 uilabel
+        SafetySummaryLabel
+        SendBtn
+
+        % Animation du fantôme orange de prévisualisation
+        IsPreviewAnimating logical = false
+        PreviewStartMono uint64
+
         PlayPauseBtn
         ReplayTimeLabel
 
-        % Ressources runtime (timers, nœuds ROS 2, mock)
         RenderTimer
         Conn struct = struct()
         HasConn logical = false
@@ -63,6 +74,7 @@ classdef App < handle
         LastRenderedSeq uint64 = uint64(0)
         TickCounter uint64 = uint64(0)
         IsReconfiguring logical = false
+        IsUpdatingControls logical = false
         LastReplayWallMono uint64
         BaselineMemMb double = 0.0
     end
@@ -93,6 +105,8 @@ classdef App < handle
             obj.ModelSpec = nedtwin.RobotModelSpec.load(initModel);
             obj.Buffer = nedtwin.StateBuffer(obj.ModelSpec, 18000);
             obj.Health = nedtwin.GatewayHealth(initMode);
+            obj.SafetyGate = nedtwin.SafetyGate(obj.ModelSpec);
+            obj.Planner = nedtwin.TrajectoryPlanner(obj.ModelSpec, obj.SafetyGate);
             obj.Recorder = nedtwin.Recorder();
 
             replayFile = char(string(p.Results.ReplayFile));
@@ -103,11 +117,11 @@ classdef App < handle
             obj.buildUi(isVis);
             obj.Renderer = nedtwin.SceneRenderer(obj.SceneAxes, obj.ModelSpec);
             obj.configureJointWidgets();
+            obj.configurePlannerBoundsAndPose(obj.ModelSpec.NamedPoses.Observation);
             drawnow;
 
             obj.switchMode(initMode);
 
-            % Timer unique de rendu à cadence fixe (BusyMode = 'drop' -> zéro engorgement UI)
             staleT = timerfind('Name', 'NedTwinRenderTimer');
             if ~isempty(staleT)
                 stop(staleT);
@@ -129,7 +143,6 @@ classdef App < handle
         end
 
         function close(obj)
-        %CLOSE Libère proprement le timer, le mock, les abonnés ROS 2 et la fenêtre uifigure.
             if obj.IsClosed
                 return;
             end
@@ -154,7 +167,6 @@ classdef App < handle
         end
 
         function switchMode(obj, newMode)
-        %SWITCHMODE Bascule à chaud entre 'live', 'mock' et 'replay' sans redémarrer l'application.
             if obj.IsClosed
                 return;
             end
@@ -169,6 +181,7 @@ classdef App < handle
             obj.Mode = modeClean;
             obj.Buffer.reset();
             obj.Health.reset(modeClean);
+            obj.Renderer.setCommandGhostPose([], false);
             obj.LastRenderedSeq = uint64(0);
             obj.syncDropdownValue(obj.ModeDropdown, upper(modeClean));
 
@@ -200,11 +213,11 @@ classdef App < handle
                 obj.setFooterStatus(sprintf('Erreur bascule mode %s : %s', upper(modeClean), ex.message), [0.98 0.45 0.45]);
             end
 
+            obj.refreshSafetyEvaluation();
             obj.refreshBannerAndHealth();
         end
 
         function switchModel(obj, newModelKey)
-        %SWITCHMODEL Change à chaud de robot ('ned' | 'ned2') en préservant la connexion active.
             if obj.IsClosed
                 return;
             end
@@ -215,15 +228,80 @@ classdef App < handle
             obj.ModelKey = spec.ModelKey;
             obj.ModelSpec = spec;
             obj.Buffer.setModelSpec(spec);
+            obj.Planner.setModelSpec(spec);
             obj.Renderer.setModel(spec);
             obj.configureJointWidgets();
+            obj.configurePlannerBoundsAndPose(spec.NamedPoses.Observation);
             obj.LastRenderedSeq = uint64(0);
             obj.setFooterStatus(sprintf('Modèle chargé : %s (%s)', spec.DisplayName, spec.UrdfPath), [0.68 0.88 0.98]);
         end
 
+        function plan = prepareTargetTrajectory(obj, qGoalRad, durationSec, profileType)
+        %PREPARETARGETTRAJECTORY Planifie, met à jour SafetyGate (UI + bouton Envoyer) et le fantôme orange.
+            if nargin >= 3 && ~isempty(durationSec)
+                obj.DurationSpinner.Value = double(durationSec);
+            end
+            if nargin >= 4 && ~isempty(profileType)
+                obj.syncDropdownValue(obj.ProfileDropdown, lower(char(profileType)));
+            end
+            obj.setTargetControlsRad(qGoalRad);
+            plan = obj.refreshSafetyEvaluation();
+        end
+
+        function startPreviewAnimation(obj)
+        %STARTPREVIEWANIMATION Joue la trajectoire candidate sur le fantôme orange avant envoi.
+            plan = obj.Planner.LastPlan;
+            if isempty(plan) || ~isfield(plan, 'Q') || isempty(plan.Q)
+                plan = obj.refreshSafetyEvaluation();
+            end
+            if isempty(plan.Q)
+                return;
+            end
+            obj.IsPreviewAnimating = true;
+            obj.PreviewStartMono = tic;
+            obj.Renderer.setPreviewGhostPose(plan.Q(:, 1), true);
+            obj.Renderer.updateTcpTraces([], plan.TcpPath);
+            obj.setFooterStatus(sprintf('Prévisualisation trajectoire %s (%.2f s) en cours sur le fantôme orange...', ...
+                plan.ProfileType, plan.DurationSec), [0.98 0.74 0.35]);
+        end
+
+        function report = sendPreparedTrajectory(obj)
+        %SENDPREPAREDTRAJECTORY Envoie la trajectoire préparée (bloqué si SafetyGate ~= 5/5).
+            plan = obj.refreshSafetyEvaluation();
+            if ~plan.Verdict.IsAllowed
+                error('nedtwin:App:SafetyGateLocked', ...
+                    'Impossible d''envoyer : %s', plan.Verdict.SummaryFr);
+            end
+            if strcmp(obj.Mode, 'replay') && ~obj.DryRunCheck.Value
+                error('nedtwin:App:ReplayReadOnly', ...
+                    'Envoi réel interdit en mode REPLAY (activer DryRun ou passer en MOCK/LIVE).');
+            end
+
+            isDry = logical(obj.DryRunCheck.Value);
+            connArg = [];
+            if obj.HasConn
+                connArg = obj.Conn;
+            end
+            report = obj.Planner.executePlan(plan, connArg, obj.Buffer, isDry);
+
+            if ~isDry
+                obj.IsPreviewAnimating = false;
+                obj.Renderer.setPreviewGhostPose([], false);
+                obj.Renderer.setCommandGhostPose(plan.QGoal, true);
+                obj.Renderer.updateTcpTraces([], plan.TcpPath);
+                obj.setFooterStatus(sprintf('Trajectoire envoyée (%d pts, %.2fs) — Fantôme bleu = consigne active.', ...
+                    report.PointCount, report.DurationSec), [0.45 0.88 0.98]);
+            else
+                obj.setFooterStatus('Validation DryRun réussie (5/5 SafetyGate, aucun mouvement envoyé).', [0.65 0.92 0.72]);
+            end
+        end
+
         function [ok, msgTxt] = triggerEmergencyStop(obj)
-        %TRIGGEREMERGENCYSTOP Déclenche immédiatement /gateway/ned/stop et fige toute consigne.
             obj.Buffer.clearCommand();
+            obj.IsPreviewAnimating = false;
+            obj.Renderer.setPreviewGhostPose([], false);
+            obj.Renderer.setCommandGhostPose([], false);
+
             if strcmp(obj.Mode, 'replay')
                 obj.Recorder.setPlaying(false);
                 ok = true;
@@ -253,7 +331,6 @@ classdef App < handle
         end
 
         function exportScreenshot(obj, outPngPath)
-        %EXPORTSCREENSHOT Enregistre une capture haute résolution de l'application uifigure.
             if obj.IsClosed || isempty(obj.Figure) || ~isgraphics(obj.Figure)
                 error('nedtwin:App:ClosedFigure', 'La fenêtre NedTwin est fermée.');
             end
@@ -266,23 +343,23 @@ classdef App < handle
         end
 
         function simHandle = getMockHandle(obj)
-            if obj.HasMock
-                simHandle = obj.MockSim;
-            else
-                simHandle = [];
-            end
+            if obj.HasMock, simHandle = obj.MockSim; else, simHandle = []; end
         end
 
         function connHandle = getConnection(obj)
-            if obj.HasConn
-                connHandle = obj.Conn;
-            else
-                connHandle = [];
-            end
+            if obj.HasConn, connHandle = obj.Conn; else, connHandle = []; end
+        end
+
+        function isEnabled = isSendButtonEnabled(obj)
+            isEnabled = ~isempty(obj.SendBtn) && isgraphics(obj.SendBtn) && strcmp(obj.SendBtn.Enable, 'on');
         end
     end
 
     methods (Access = private)
+        function clearReconfiguring(obj)
+            obj.IsReconfiguring = false;
+        end
+
         function openNonBlockingRosClient(obj, nodeName)
             obj.Conn = connect_robot( ...
                 'NodeName', nodeName, ...
@@ -298,34 +375,24 @@ classdef App < handle
 
         function teardownActiveConnections(obj)
             if obj.HasConn
-                try
-                    obj.Conn.close();
-                catch
-                end
+                try, obj.Conn.close(); catch, end
                 obj.Conn = struct();
                 obj.HasConn = false;
             end
             if obj.HasMock
-                try
-                    obj.MockSim.stop();
-                catch
-                end
+                try, obj.MockSim.stop(); catch, end
                 obj.MockSim = struct();
                 obj.HasMock = false;
             end
         end
 
         function onJointStateCallback(obj, msg)
-            if obj.IsClosed
-                return;
-            end
+            if obj.IsClosed, return; end
             obj.Buffer.pushJointState(msg);
         end
 
         function onHeartbeatEchoCallback(obj, msg)
-            if obj.IsClosed || ~obj.HasConn
-                return;
-            end
+            if obj.IsClosed || ~obj.HasConn, return; end
             obj.Health.onHeartbeatEchoMsg(msg, obj.Conn.getHeartbeatMonoSec());
         end
 
@@ -337,10 +404,6 @@ classdef App < handle
             end
         end
 
-        function clearReconfiguring(obj)
-            obj.IsReconfiguring = false;
-        end
-
         function onRenderTimerTick(obj, nominalPeriodMs)
             if obj.IsClosed || obj.IsReconfiguring || isempty(obj.Figure) || ~isgraphics(obj.Figure)
                 return;
@@ -348,16 +411,33 @@ classdef App < handle
             tFrameStart = tic;
             obj.TickCounter = obj.TickCounter + uint64(1);
 
-            % En mode REPLAY, faire avancer le lecteur hors-ligne à la cadence d'affichage
             if strcmp(obj.Mode, 'replay')
                 dtWall = toc(obj.LastReplayWallMono);
                 obj.LastReplayWallMono = tic;
                 [qR, dqR, qD, tCur] = obj.Recorder.stepPlayback(dtWall, true);
                 obj.Buffer.pushDirectSample(obj.Buffer.nowMonoSec(), qR, dqR, qD);
+                if all(isfinite(qD))
+                    obj.Renderer.setCommandGhostPose(qD, true);
+                end
                 if mod(obj.TickCounter, 3) == 0 && isgraphics(obj.ReplayTimeLabel)
                     obj.ReplayTimeLabel.Text = sprintf('REPLAY %05.2f s / %05.2f s (%s)', ...
                         tCur, obj.Recorder.DurationSec, ternaryPlay(obj.Recorder.IsPlaying));
                 end
+            end
+
+            % Animation fluide 30 FPS du fantôme orange (prévisualisation avant envoi)
+            didChange3d = false;
+            if obj.IsPreviewAnimating && ~isempty(obj.Planner.LastPlan) && ~isempty(obj.Planner.LastPlan.Q)
+                plan = obj.Planner.LastPlan;
+                tAnim = toc(obj.PreviewStartMono);
+                if tAnim >= plan.DurationSec
+                    obj.Renderer.setPreviewGhostPose(plan.Q(:, end), true);
+                    obj.IsPreviewAnimating = false;
+                else
+                    qAnim = interp1(plan.TimeSec, plan.Q', tAnim, 'linear')';
+                    obj.Renderer.setPreviewGhostPose(qAnim, true);
+                end
+                didChange3d = true;
             end
 
             snap = obj.Buffer.latestSnapshot();
@@ -365,17 +445,24 @@ classdef App < handle
 
             if snap.HasData && snap.WriteCount ~= obj.LastRenderedSeq
                 obj.Renderer.updateRealPose(snap.QReal, false);
+                if snap.HasCommand && all(isfinite(snap.QDes))
+                    obj.Renderer.setCommandGhostPose(snap.QDes, true);
+                end
                 obj.LastRenderedSeq = snap.WriteCount;
-                drawnow limitrate;
-                displayLatMs = (obj.Buffer.nowMonoSec() - snap.RxMonoSec) * 1000.0;
+                didChange3d = true;
             end
 
-            % Rafraîchissement 10 Hz des 6 jauges articulaires et des courbes glissantes
+            if didChange3d
+                drawnow limitrate;
+                if snap.HasData
+                    displayLatMs = (obj.Buffer.nowMonoSec() - snap.RxMonoSec) * 1000.0;
+                end
+            end
+
             if mod(obj.TickCounter, 3) == 0 && snap.HasData
                 obj.updateGaugesAndCurves(snap.QReal);
             end
 
-            % Rafraîchissement 4 Hz de l'état de santé passerelle et des métriques mémoire/FPS
             if mod(obj.TickCounter, 8) == 0
                 obj.refreshBannerAndHealth();
             end
@@ -390,24 +477,24 @@ classdef App < handle
 
             obj.Figure = uifigure( ...
                 'Name', 'NedTwin — Jumeau Numérique Industriel ROS 1 ↔ ROS 2 (Polytech Lille)', ...
-                'Position', [60, 50, 1400, 820], ...
+                'Position', [50, 40, 1440, 840], ...
                 'Color', [0.055, 0.070, 0.098], ...
                 'Visible', visStr, ...
                 'CloseRequestFcn', @(~, ~) obj.close());
 
             obj.MainGrid = uigridlayout(obj.Figure, [4, 2]);
             obj.MainGrid.RowHeight = {52, 34, '1x', 28};
-            obj.MainGrid.ColumnWidth = {'1.25x', '1x'};
+            obj.MainGrid.ColumnWidth = {'1.20x', '1x'};
             obj.MainGrid.Padding = [10 8 10 8];
             obj.MainGrid.RowSpacing = 6;
             obj.MainGrid.ColumnSpacing = 10;
             obj.MainGrid.BackgroundColor = [0.055, 0.070, 0.098];
 
-            % === Barre supérieure (Titre, Sélecteurs Mode/Modèle, Métriques, ARRÊT D'URGENCE) ===
+            % === Barre supérieure ===
             topBar = uigridlayout(obj.MainGrid, [1, 6]);
             topBar.Layout.Row = 1;
             topBar.Layout.Column = [1 2];
-            topBar.ColumnWidth = {'1.4x', 150, 190, '1.1x', 110, 215};
+            topBar.ColumnWidth = {'1.4x', 155, 190, '1.1x', 110, 215};
             topBar.Padding = [8 4 8 4];
             topBar.ColumnSpacing = 8;
             topBar.BackgroundColor = [0.095, 0.122, 0.168];
@@ -455,11 +542,10 @@ classdef App < handle
                 'Tooltip', 'Appelle immédiatement /gateway/ned/stop et fige les consignes', ...
                 'ButtonPushedFcn', @(~, ~) obj.triggerEmergencyStop());
 
-            % === Bannière d'état système / mode dégradé (toujours visible) ===
+            % === Bannière d'état ===
             obj.HeaderBannerLabel = uilabel(obj.MainGrid, ...
                 'Text', '  ● INITIALISATION DU JUMEAU NUMÉRIQUE...', ...
-                'FontSize', 12, ...
-                'FontWeight', 'bold', ...
+                'FontSize', 12, 'FontWeight', 'bold', ...
                 'FontColor', [0.96, 0.98, 1.00], ...
                 'BackgroundColor', [0.14, 0.36, 0.24]);
             obj.HeaderBannerLabel.Layout.Row = 2;
@@ -476,12 +562,10 @@ classdef App < handle
 
             obj.SceneAxes = uiaxes(leftPanel);
             obj.SceneAxes.Layout.Row = 1;
-            obj.SceneAxes.Layout.Column = 1;
 
             camBar = uigridlayout(leftPanel, [1, 7]);
             camBar.Layout.Row = 2;
-            camBar.Layout.Column = 1;
-            camBar.ColumnWidth = {65, 65, 65, 75, 115, '1x', 130};
+            camBar.ColumnWidth = {62, 58, 58, 68, 110, '1x', 135};
             camBar.Padding = [2 2 2 2];
             camBar.ColumnSpacing = 6;
             camBar.BackgroundColor = [0.082, 0.105, 0.145];
@@ -512,6 +596,19 @@ classdef App < handle
             obj.RightTabs.Layout.Row = 3;
             obj.RightTabs.Layout.Column = 2;
 
+            obj.buildTabJoints();
+            obj.buildTabPlanner();
+
+            % === Pied de page ===
+            obj.StatusFooterLabel = uilabel(obj.MainGrid, ...
+                'Text', 'Prêt.', 'FontSize', 11, ...
+                'FontColor', [0.78, 0.86, 0.95], ...
+                'BackgroundColor', [0.075, 0.095, 0.130]);
+            obj.StatusFooterLabel.Layout.Row = 4;
+            obj.StatusFooterLabel.Layout.Column = [1 2];
+        end
+
+        function buildTabJoints(obj)
             obj.TabJoints = uitab(obj.RightTabs, 'Title', '1. État Articulaire (6 Axes)', ...
                 'BackgroundColor', [0.082, 0.105, 0.145]);
 
@@ -521,7 +618,6 @@ classdef App < handle
             jGrid.RowSpacing = 8;
             jGrid.BackgroundColor = [0.082, 0.105, 0.145];
 
-            % Sous-panneau supérieur : 6 jauges normalisées aux butées URDF + valeurs exactes
             gaugeSplit = uigridlayout(jGrid, [1, 2]);
             gaugeSplit.Layout.Row = 1;
             gaugeSplit.ColumnWidth = {'1.3x', '1x'};
@@ -549,26 +645,340 @@ classdef App < handle
                     'FontColor', [0.88, 0.93, 0.98]);
             end
 
-            % Sous-panneau inférieur : Courbes temporelles glissantes 10 s
             obj.PlotAxes = uiaxes(jGrid);
             obj.PlotAxes.Layout.Row = 2;
             obj.PlotAxes.Toolbar.Visible = 'off';
+        end
 
-            % === Pied de page : Journal d'événements actionnables ===
-            obj.StatusFooterLabel = uilabel(obj.MainGrid, ...
-                'Text', 'Prêt.', ...
-                'FontSize', 11, ...
-                'FontColor', [0.78, 0.86, 0.95], ...
-                'BackgroundColor', [0.075, 0.095, 0.130]);
-            obj.StatusFooterLabel.Layout.Row = 4;
-            obj.StatusFooterLabel.Layout.Column = [1 2];
+        function buildTabPlanner(obj)
+            obj.TabPlanner = uitab(obj.RightTabs, 'Title', '2. Planifier & Sécurité (P1)', ...
+                'BackgroundColor', [0.082, 0.105, 0.145]);
+
+            pGrid = uigridlayout(obj.TabPlanner, [5, 1]);
+            pGrid.RowHeight = {32, '1.15x', 66, 34, '1x'};
+            pGrid.Padding = [8 6 8 6];
+            pGrid.RowSpacing = 6;
+            pGrid.BackgroundColor = [0.082, 0.105, 0.145];
+
+            % Barre de poses nommées & capture du réel
+            poseBar = uigridlayout(pGrid, [1, 6]);
+            poseBar.Layout.Row = 1;
+            poseBar.ColumnWidth = {'1x', '1x', '1x', '1x', '1.2x', '1x'};
+            poseBar.Padding = [0 0 0 0];
+            poseBar.ColumnSpacing = 5;
+            poseBar.BackgroundColor = [0.082, 0.105, 0.145];
+
+            uibutton(poseBar, 'Text', 'Zéro', 'BackgroundColor', [0.16 0.22 0.32], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.onApplyNamedPose('Zero'));
+            uibutton(poseBar, 'Text', 'Repos', 'BackgroundColor', [0.16 0.22 0.32], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.onApplyNamedPose('Repos'));
+            uibutton(poseBar, 'Text', 'Observ.', 'BackgroundColor', [0.16 0.22 0.32], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.onApplyNamedPose('Observation'));
+            uibutton(poseBar, 'Text', 'Pick G.', 'BackgroundColor', [0.16 0.22 0.32], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.onApplyNamedPose('PickGauche'));
+            uibutton(poseBar, 'Text', '📥 Capturer Réel', 'BackgroundColor', [0.18 0.34 0.44], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.onCaptureRealPose());
+            uibutton(poseBar, 'Text', 'Masquer Prévu', 'BackgroundColor', [0.22 0.24 0.30], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.onHidePreview());
+
+            % Curseurs articulaires 6 DDL (deg)
+            slidersGrid = uigridlayout(pGrid, [6, 3]);
+            slidersGrid.Layout.Row = 2;
+            slidersGrid.ColumnWidth = {58, '1x', 82};
+            slidersGrid.RowHeight = repmat({'1x'}, 1, 6);
+            slidersGrid.Padding = [6 4 6 4];
+            slidersGrid.RowSpacing = 3;
+            slidersGrid.ColumnSpacing = 8;
+            slidersGrid.BackgroundColor = [0.095, 0.122, 0.168];
+
+            obj.TargetSliders = gobjects(6, 1);
+            obj.TargetSpinners = gobjects(6, 1);
+            for k = 1:6
+                uilabel(slidersGrid, 'Text', sprintf('Axe J%d', k), ...
+                    'FontColor', [0.88 0.93 0.98], 'FontWeight', 'bold');
+                obj.TargetSliders(k) = uislider(slidersGrid, ...
+                    'Limits', [-170, 170], 'Value', 0, ...
+                    'MajorTicks', [], 'MinorTicks', [], ...
+                    'FontColor', [0.75 0.82 0.92], ...
+                    'ValueChangedFcn', @(src, ~) obj.onJointSliderChanged(k, src.Value));
+                obj.TargetSpinners(k) = uispinner(slidersGrid, ...
+                    'Limits', [-180, 180], 'Step', 2.0, 'Value', 0, ...
+                    'ValueDisplayFormat', '%+.1f°', ...
+                    'BackgroundColor', [0.14 0.18 0.26], 'FontColor', 'w', ...
+                    'ValueChangedFcn', @(src, ~) obj.onJointSpinnerChanged(k, src.Value));
+            end
+
+            % Saisie cartésienne TCP (X, Y, Z mm + Roll, Pitch, Yaw deg) -> inverseKinematics
+            cartGrid = uigridlayout(pGrid, [2, 7]);
+            cartGrid.Layout.Row = 3;
+            cartGrid.ColumnWidth = {'1x', '1x', '1x', '1x', '1x', '1x', 110};
+            cartGrid.RowHeight = {22, 32};
+            cartGrid.Padding = [6 3 6 3];
+            cartGrid.RowSpacing = 2;
+            cartGrid.ColumnSpacing = 5;
+            cartGrid.BackgroundColor = [0.095, 0.122, 0.168];
+
+            cartHeaders = {'X (mm)', 'Y (mm)', 'Z (mm)', 'Roll (°)', 'Pitch (°)', 'Yaw (°)', 'Solveur IK'};
+            for c = 1:7
+                uilabel(cartGrid, 'Text', cartHeaders{c}, 'FontSize', 10, ...
+                    'FontColor', [0.74 0.84 0.96], 'HorizontalAlignment', 'center');
+            end
+            cartLims = [-900 900; -900 900; -50 1000; -180 180; -180 180; -180 180];
+            cartSteps = [10, 10, 10, 5, 5, 5];
+            obj.CartSpinners = gobjects(6, 1);
+            for c = 1:6
+                obj.CartSpinners(c) = uispinner(cartGrid, ...
+                    'Limits', cartLims(c, :), 'Step', cartSteps(c), 'Value', 0, ...
+                    'BackgroundColor', [0.14 0.18 0.26], 'FontColor', 'w');
+            end
+            uibutton(cartGrid, 'Text', '🎯 Résoudre IK', ...
+                'BackgroundColor', [0.55 0.34 0.12], 'FontColor', 'w', 'FontWeight', 'bold', ...
+                'ButtonPushedFcn', @(~, ~) obj.onSolveCartesianIk());
+
+            % Loi horaire, durée, DryRun et bouton Prévisualiser
+            lawBar = uigridlayout(pGrid, [1, 5]);
+            lawBar.Layout.Row = 4;
+            lawBar.ColumnWidth = {155, 115, 95, '1x', '1.15x'};
+            lawBar.Padding = [2 0 2 0];
+            lawBar.ColumnSpacing = 6;
+            lawBar.BackgroundColor = [0.082, 0.105, 0.145];
+
+            obj.ProfileDropdown = uidropdown(lawBar, ...
+                'Items', {'Loi : Quintique C²', 'Loi : Trapézoïdale'}, ...
+                'ItemsData', {'quintic', 'trapezoidal'}, ...
+                'Value', 'quintic', ...
+                'BackgroundColor', [0.15 0.20 0.28], 'FontColor', 'w', ...
+                'ValueChangedFcn', @(~, ~) obj.refreshSafetyEvaluation());
+
+            obj.DurationSpinner = uispinner(lawBar, ...
+                'Limits', [0.5, 20.0], 'Step', 0.5, 'Value', 2.5, ...
+                'ValueDisplayFormat', 'Durée %.1fs', ...
+                'BackgroundColor', [0.15 0.20 0.28], 'FontColor', 'w', ...
+                'ValueChangedFcn', @(~, ~) obj.refreshSafetyEvaluation());
+
+            obj.DryRunCheck = uicheckbox(lawBar, ...
+                'Text', 'DryRun', 'Value', false, ...
+                'FontColor', [0.88 0.93 0.98], ...
+                'Tooltip', 'Valide la trajectoire sans envoyer de mouvement au robot');
+
+            uibutton(lawBar, 'Text', '▶ Prévisualiser (Orange)', ...
+                'BackgroundColor', [0.76 0.40 0.08], 'FontColor', 'w', 'FontWeight', 'bold', ...
+                'ButtonPushedFcn', @(~, ~) obj.startPreviewAnimation());
+
+            obj.SendBtn = uibutton(lawBar, 'Text', '🚀 Envoyer au Robot', ...
+                'BackgroundColor', [0.14 0.58 0.32], 'FontColor', 'w', 'FontWeight', 'bold', ...
+                'Enable', 'off', ...
+                'ButtonPushedFcn', @(~, ~) obj.onSendButtonClicked());
+
+            % Panneau Porte de Sécurité SafetyGate (5 contrôles explicites)
+            safePanel = uigridlayout(pGrid, [6, 1]);
+            safePanel.Layout.Row = 5;
+            safePanel.RowHeight = {22, '1x', '1x', '1x', '1x', '1x'};
+            safePanel.Padding = [8 4 8 4];
+            safePanel.RowSpacing = 2;
+            safePanel.BackgroundColor = [0.095, 0.122, 0.168];
+
+            obj.SafetySummaryLabel = uilabel(safePanel, ...
+                'Text', 'PORTE DE SÉCURITÉ (SafetyGate) : en attente...', ...
+                'FontWeight', 'bold', 'FontSize', 11, 'FontColor', [0.95 0.97 1.00]);
+
+            obj.SafetyCheckLabels = gobjects(5, 1);
+            for c = 1:5
+                obj.SafetyCheckLabels(c) = uilabel(safePanel, ...
+                    'Text', sprintf('  [•] Contrôle %d', c), ...
+                    'FontSize', 11, 'FontColor', [0.82 0.88 0.95]);
+            end
+        end
+
+        function configurePlannerBoundsAndPose(obj, initPoseRad)
+            [lowRad, highRad] = obj.ModelSpec.getSafeJointLimits(0.0);
+            lowDeg = rad2deg(lowRad);
+            highDeg = rad2deg(highRad);
+            obj.IsUpdatingControls = true;
+            for k = 1:min(6, numel(lowDeg))
+                % Élargir légèrement l'amplitude des spinners pour permettre aussi de tester le refus hors bornes !
+                obj.TargetSliders(k).Limits = [lowDeg(k), highDeg(k)];
+                obj.TargetSpinners(k).Limits = [lowDeg(k) - 25.0, highDeg(k) + 25.0];
+            end
+            obj.IsUpdatingControls = false;
+            obj.setTargetControlsRad(initPoseRad);
+            obj.refreshSafetyEvaluation();
+        end
+
+        function setTargetControlsRad(obj, qRad)
+            obj.IsUpdatingControls = true;
+            qCol = double(qRad(:));
+            N = min(6, numel(qCol));
+            qDeg = rad2deg(qCol(1:N));
+            for k = 1:N
+                sLim = obj.TargetSliders(k).Limits;
+                obj.TargetSliders(k).Value = min(sLim(2), max(sLim(1), qDeg(k)));
+                spLim = obj.TargetSpinners(k).Limits;
+                obj.TargetSpinners(k).Value = min(spLim(2), max(spLim(1), qDeg(k)));
+            end
+            if all(isfinite(qCol))
+                [xyzM, rpyDeg] = obj.Planner.computeCartesianPose(qCol);
+                vals = [xyzM(:) * 1000.0; rpyDeg(:)];
+                for c = 1:6
+                    cLim = obj.CartSpinners(c).Limits;
+                    obj.CartSpinners(c).Value = round(min(cLim(2), max(cLim(1), vals(c))), 1);
+                end
+            end
+            obj.IsUpdatingControls = false;
+        end
+
+        function qGoalRad = readTargetControlsRad(obj)
+            qDeg = zeros(6, 1);
+            for k = 1:6
+                qDeg(k) = double(obj.TargetSpinners(k).Value);
+            end
+            qGoalRad = deg2rad(qDeg(1:obj.ModelSpec.NumJoints));
+        end
+
+        function onJointSliderChanged(obj, idx, valDeg)
+            if obj.IsUpdatingControls, return; end
+            obj.IsUpdatingControls = true;
+            obj.TargetSpinners(idx).Value = valDeg;
+            obj.IsUpdatingControls = false;
+            qGoal = obj.readTargetControlsRad();
+            obj.syncCartesianSpinnersFromJoints(qGoal);
+            obj.refreshSafetyEvaluation();
+        end
+
+        function onJointSpinnerChanged(obj, idx, valDeg)
+            if obj.IsUpdatingControls, return; end
+            obj.IsUpdatingControls = true;
+            sLim = obj.TargetSliders(idx).Limits;
+            obj.TargetSliders(idx).Value = min(sLim(2), max(sLim(1), valDeg));
+            obj.IsUpdatingControls = false;
+            qGoal = obj.readTargetControlsRad();
+            obj.syncCartesianSpinnersFromJoints(qGoal);
+            obj.refreshSafetyEvaluation();
+        end
+
+        function syncCartesianSpinnersFromJoints(obj, qRad)
+            obj.IsUpdatingControls = true;
+            [xyzM, rpyDeg] = obj.Planner.computeCartesianPose(qRad);
+            vals = [xyzM(:) * 1000.0; rpyDeg(:)];
+            for c = 1:6
+                cLim = obj.CartSpinners(c).Limits;
+                obj.CartSpinners(c).Value = round(min(cLim(2), max(cLim(1), vals(c))), 1);
+            end
+            obj.IsUpdatingControls = false;
+        end
+
+        function onSolveCartesianIk(obj)
+            xyzM = [obj.CartSpinners(1).Value; obj.CartSpinners(2).Value; obj.CartSpinners(3).Value] / 1000.0;
+            rpyDeg = [obj.CartSpinners(4).Value; obj.CartSpinners(5).Value; obj.CartSpinners(6).Value];
+            snap = obj.Buffer.latestSnapshot();
+            if snap.HasData
+                qSeed = snap.QReal;
+            else
+                qSeed = obj.ModelSpec.HomeConfig;
+            end
+            [qSol, ikRep] = obj.Planner.solveCartesianTarget(xyzM, rpyDeg, qSeed, false);
+            obj.Renderer.setTargetTriadPose(ikRep.TargetTform, true);
+            obj.setTargetControlsRad(qSol);
+            obj.refreshSafetyEvaluation();
+            if ikRep.IsReachable
+                obj.setFooterStatus(['[IK] ' ikRep.MessageFr], [0.55 0.92 0.72]);
+            else
+                obj.setFooterStatus(['[IK ATTENTION] ' ikRep.MessageFr], [0.98 0.65 0.35]);
+            end
+        end
+
+        function onApplyNamedPose(obj, poseField)
+            poses = obj.ModelSpec.NamedPoses;
+            if isfield(poses, poseField)
+                obj.Renderer.setTargetTriadPose(eye(4), false);
+                obj.setTargetControlsRad(poses.(poseField));
+                obj.refreshSafetyEvaluation();
+            end
+        end
+
+        function onCaptureRealPose(obj)
+            snap = obj.Buffer.latestSnapshot();
+            if snap.HasData
+                obj.setTargetControlsRad(snap.QReal);
+                obj.refreshSafetyEvaluation();
+                obj.setFooterStatus('Pose réelle capturée dans le planificateur.', [0.68 0.88 0.98]);
+            end
+        end
+
+        function onHidePreview(obj)
+            obj.IsPreviewAnimating = false;
+            obj.Renderer.setPreviewGhostPose([], false);
+            obj.Renderer.setTargetTriadPose(eye(4), false);
+        end
+
+        function onSendButtonClicked(obj)
+            try
+                obj.sendPreparedTrajectory();
+            catch ex
+                obj.setFooterStatus(sprintf('Envoi bloqué : %s', ex.message), [0.98 0.45 0.45]);
+            end
+        end
+
+        function plan = refreshSafetyEvaluation(obj)
+            snap = obj.Buffer.latestSnapshot();
+            if snap.HasData
+                qStart = snap.QReal;
+            else
+                qStart = obj.ModelSpec.HomeConfig;
+            end
+            qGoal = obj.readTargetControlsRad();
+            dur = double(obj.DurationSpinner.Value);
+            prof = char(obj.ProfileDropdown.Value);
+
+            plan = obj.Planner.planJointTrajectory(qStart, qGoal, dur, prof, 50);
+            verdict = plan.Verdict;
+
+            % Afficher la cible sur le fantôme orange dès qu'on ajuste les curseurs
+            if ~isempty(plan.Q)
+                obj.Renderer.setPreviewGhostPose(plan.QGoal, true);
+                obj.Renderer.updateTcpTraces([], plan.TcpPath);
+            end
+
+            for c = 1:5
+                chk = verdict.Checks(c);
+                if chk.Passed
+                    prefix = '✔ [VERT] ';
+                    col = [0.38, 0.92, 0.58];
+                else
+                    prefix = '✖ [REFUS] ';
+                    col = [0.98, 0.42, 0.42];
+                end
+                if isgraphics(obj.SafetyCheckLabels(c))
+                    obj.SafetyCheckLabels(c).Text = [prefix chk.DetailFr];
+                    obj.SafetyCheckLabels(c).FontColor = col;
+                end
+            end
+
+            if isgraphics(obj.SafetySummaryLabel)
+                obj.SafetySummaryLabel.Text = verdict.SummaryFr;
+                if verdict.IsAllowed
+                    obj.SafetySummaryLabel.FontColor = [0.42, 0.95, 0.62];
+                else
+                    obj.SafetySummaryLabel.FontColor = [1.00, 0.52, 0.45];
+                end
+            end
+
+            % Verrouillage strict du bouton Envoyer tant que les 5 contrôles ne sont pas verts
+            if isgraphics(obj.SendBtn)
+                if verdict.IsAllowed
+                    obj.SendBtn.Enable = 'on';
+                    obj.SendBtn.BackgroundColor = [0.14, 0.62, 0.34];
+                else
+                    obj.SendBtn.Enable = 'off';
+                    obj.SendBtn.BackgroundColor = [0.28, 0.30, 0.35];
+                end
+            end
         end
 
         function configureJointWidgets(obj)
             N = min(6, obj.ModelSpec.NumJoints);
             limsDeg = rad2deg(obj.ModelSpec.JointLimitsRad(1:N, :));
 
-            % Initialisation de l'axe des 6 jauges de proximité des butées URDF
             gax = obj.GaugeAxes;
             cla(gax);
             hold(gax, 'on');
@@ -585,7 +995,6 @@ classdef App < handle
             title(gax, 'Jauges Articulaires & Proximité Butées URDF', ...
                 'Color', [0.90 0.94 0.99], 'FontSize', 11, 'FontWeight', 'bold');
 
-            % Zones d'alerte orange (85..95%) et rouge (95..100%)
             patch(gax, 'XData', [-1 -0.95 -0.95 -1], 'YData', [0.4 0.4 N+0.6 N+0.6], ...
                 'FaceColor', [0.75 0.16 0.16], 'FaceAlpha', 0.24, 'EdgeColor', 'none');
             patch(gax, 'XData', [0.95 1 1 0.95], 'YData', [0.4 0.4 N+0.6 N+0.6], ...
@@ -600,10 +1009,8 @@ classdef App < handle
             obj.GaugeMarkers = gobjects(N, 1);
             barH = 0.28;
             for k = 1:N
-                % Rail de fond [-1, +1]
                 patch(gax, 'XData', [-1 1 1 -1], 'YData', [k-barH, k-barH, k+barH, k+barH], ...
                     'FaceColor', [0.14 0.18 0.25], 'EdgeColor', [0.26 0.33 0.43]);
-                % Repère de l'angle 0 rad dans l'intervalle asymétrique [min, max]
                 zeroNorm = normalizeToSpan(0.0, limsDeg(k, 1), limsDeg(k, 2));
                 line(gax, [zeroNorm zeroNorm], [k-barH-0.06, k+barH+0.06], ...
                     'Color', [0.75 0.82 0.92], 'LineWidth', 1.2);
@@ -620,7 +1027,6 @@ classdef App < handle
                     k, 0.0, limsDeg(k, 1), limsDeg(k, 2));
             end
 
-            % Initialisation de l'axe des courbes glissantes 10 s
             pax = obj.PlotAxes;
             cla(pax);
             hold(pax, 'on');
@@ -668,7 +1074,6 @@ classdef App < handle
                 uClamped = min(1.05, max(-1.05, uVal));
                 absNorm = abs(uVal);
 
-                % Couleur dynamique à l'approche des butées URDF : Vert -> Orange (>=85%) -> Rouge (>=95%)
                 if absNorm >= 0.95
                     barCol = [0.92, 0.22, 0.22];
                     txtCol = [1.00, 0.45, 0.45];
@@ -701,6 +1106,7 @@ classdef App < handle
                     obj.JointCurveLines(k).XData = hist.TimeRelSec;
                     obj.JointCurveLines(k).YData = qHistDeg(k, :);
                 end
+                obj.Renderer.updateTcpTraces(hist.TcpReal, hist.CmdTcpPath);
             end
         end
 
@@ -732,11 +1138,7 @@ classdef App < handle
             if isgraphics(obj.PerfBadgeLabel)
                 memDelta = max(0.0, readMatlabMemoryMb() - obj.BaselineMemMb);
                 latVal = obj.Health.MeanDisplayLatencyMs;
-                if isfinite(latVal)
-                    latTxt = sprintf('%.0f ms', latVal);
-                else
-                    latTxt = '--';
-                end
+                if isfinite(latVal), latTxt = sprintf('%.0f ms', latVal); else, latTxt = '--'; end
                 obj.PerfBadgeLabel.Text = sprintf('%.0f FPS · %.1f ms/img · Lat %s · +%0.0f Mo', ...
                     obj.Health.RenderFps, obj.Health.MeanRenderMs, latTxt, memDelta);
             end
@@ -797,9 +1199,5 @@ function mb = readMatlabMemoryMb()
 end
 
 function s = ternaryPlay(isPlaying)
-    if isPlaying
-        s = 'Lecture';
-    else
-        s = 'Pause';
-    end
+    if isPlaying, s = 'Lecture'; else, s = 'Pause'; end
 end

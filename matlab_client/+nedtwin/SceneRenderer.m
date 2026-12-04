@@ -1,27 +1,37 @@
 classdef SceneRenderer < handle
-%SCENERENDERER Moteur de rendu 3D temps réel sur uiaxes pour NedTwin.
+%SCENERENDERER Moteur de rendu 3D temps réel multi-robots sur uiaxes pour NedTwin.
 %
-%   Caractéristiques :
-%     - Maillages STL fidèles aux couleurs Niryo Ned / Ned 2 (ou UR5e / URDF générique).
-%     - Éclairage studio double source (Gouraud + matériau métallique doux), sol quadrillé Z=0,
-%       cercle de portée nominale, anticrénelage et repères base/TCP optionnels.
-%     - Mise à jour O(B) directe des matrices 4x4 hgtransform (zéro appel lent show() par trame),
-%       boîte englobante verrouillée manuellement (DataAspectRatio=[1 1 1]) et HitTest='off'
-%       sur les maillages pour maintenir < 15 ms/image à 30 FPS.
+%   Superpose dans la même scène 3D (P0 + P1 + P2) :
+%     1. Robot RÉEL (opaque, couleurs Niryo maillées STL) = dernier /joint_states.
+%     2. Fantôme CONSIGNE (semi-transparent bleu, alpha=0.25) = dernière trajectoire envoyée.
+%     3. Fantôme PRÉVISUALISATION (semi-transparent orange, alpha=0.35) = trajectoire préparée.
+%     4. Traces 3D du TCP (trace réelle cyan vs trajectoire prévue pointillée) + trièdre cible IK.
+%     5. Enveloppe de travail 3D précalculée (translucide, activable à la demande en P2).
 
     properties (SetAccess = private)
-        Axes                        % uiaxes ou axes cible
+        Axes
         ModelSpec                   % nedtwin.RobotModelSpec courant
         ShowFrames logical = true
+        ShowCmdGhost logical = false
+        ShowPreviewGhost logical = false
+        ShowWorkspace logical = false
     end
 
     properties (Access = private)
         FloorGroup
         RealBodyTfs                 % (B+1) x 1 hgtransform
-        RealPatches                 % Cell array des patchs du robot réel
+        CmdBodyTfs                  % (B+1) x 1 hgtransform (fantôme bleu)
+        PreviewBodyTfs              % (B+1) x 1 hgtransform (fantôme orange)
         BaseTriadGroup
-        TcpTriadTf                  % hgtransform du repère outil (TCP)
+        TcpTriadTf
+        TargetIkTriadTf
+        RealTcpLine
+        PlannedTcpLine
+        WorkspacePatch
+
         LastQReal double = []
+        LastQCmd double = []
+        LastQPreview double = []
     end
 
     methods
@@ -37,9 +47,13 @@ classdef SceneRenderer < handle
         end
 
         function setModel(obj, modelSpec)
-        %SETMODEL Charge ou remplace à chaud le modèle 3D sans recréer l'axe.
             obj.ModelSpec = modelSpec;
             obj.LastQReal = [];
+            obj.LastQCmd = [];
+            obj.LastQPreview = [];
+            obj.ShowCmdGhost = false;
+            obj.ShowPreviewGhost = false;
+            obj.ShowWorkspace = false;
             obj.rebuildScene();
         end
 
@@ -72,14 +86,11 @@ classdef SceneRenderer < handle
         end
 
         function updated = updateRealPose(obj, qReal, forceUpdate)
-        %UPDATEREALPOSE Met à jour les matrices hgtransform du robot réel si la pose a changé.
             updated = false;
             if isempty(obj.ModelSpec) || isempty(obj.Axes) || ~isgraphics(obj.Axes)
                 return;
             end
-            if nargin < 3
-                forceUpdate = false;
-            end
+            if nargin < 3, forceUpdate = false; end
             qCol = double(qReal(:));
             if ~forceUpdate && ~isempty(obj.LastQReal) && numel(obj.LastQReal) == numel(qCol)
                 if max(abs(qCol - obj.LastQReal)) < 1e-5
@@ -88,18 +99,110 @@ classdef SceneRenderer < handle
             end
 
             [Tbodies, ~, tcpTform] = obj.ModelSpec.forwardKinematics(qCol);
-            B = obj.ModelSpec.NumBodies;
-            for i = 1:B
-                hTf = obj.RealBodyTfs(i);
-                if isgraphics(hTf)
-                    hTf.Matrix = Tbodies(:, :, i);
-                end
-            end
+            applyTransforms(obj.RealBodyTfs, Tbodies, obj.ModelSpec.NumBodies);
             if ~isempty(obj.TcpTriadTf) && isgraphics(obj.TcpTriadTf)
                 obj.TcpTriadTf.Matrix = tcpTform;
             end
             obj.LastQReal = qCol;
             updated = true;
+        end
+
+        function setCommandGhostPose(obj, qCmd, visibleFlag)
+        %SETCOMMANDGHOSTPOSE Affiche ou masque le fantôme bleu (dernière consigne envoyée).
+            if nargin < 3
+                visibleFlag = true;
+            end
+            obj.ShowCmdGhost = logical(visibleFlag) && ~isempty(qCmd) && all(isfinite(qCmd(:)));
+            setRigVisibility(obj.CmdBodyTfs, obj.ShowCmdGhost);
+            if ~obj.ShowCmdGhost || isempty(obj.ModelSpec)
+                return;
+            end
+            qCol = double(qCmd(:));
+            if ~isempty(obj.LastQCmd) && numel(obj.LastQCmd) == numel(qCol) && max(abs(qCol - obj.LastQCmd)) < 1e-5
+                return;
+            end
+            [Tbodies, ~] = obj.ModelSpec.forwardKinematics(qCol);
+            applyTransforms(obj.CmdBodyTfs, Tbodies, obj.ModelSpec.NumBodies);
+            obj.LastQCmd = qCol;
+        end
+
+        function setPreviewGhostPose(obj, qPreview, visibleFlag)
+        %SETPREVIEWGHOSTPOSE Affiche ou anime le fantôme orange (trajectoire avant envoi).
+            if nargin < 3
+                visibleFlag = true;
+            end
+            obj.ShowPreviewGhost = logical(visibleFlag) && ~isempty(qPreview) && all(isfinite(qPreview(:)));
+            setRigVisibility(obj.PreviewBodyTfs, obj.ShowPreviewGhost);
+            if ~obj.ShowPreviewGhost || isempty(obj.ModelSpec)
+                return;
+            end
+            qCol = double(qPreview(:));
+            if ~isempty(obj.LastQPreview) && numel(obj.LastQPreview) == numel(qCol) && max(abs(qCol - obj.LastQPreview)) < 1e-5
+                return;
+            end
+            [Tbodies, ~] = obj.ModelSpec.forwardKinematics(qCol);
+            applyTransforms(obj.PreviewBodyTfs, Tbodies, obj.ModelSpec.NumBodies);
+            obj.LastQPreview = qCol;
+        end
+
+        function setTargetTriadPose(obj, Tgoal, visibleFlag)
+            if isempty(obj.TargetIkTriadTf) || ~isgraphics(obj.TargetIkTriadTf)
+                return;
+            end
+            if nargin < 3, visibleFlag = true; end
+            if visibleFlag && isequal(size(Tgoal), [4 4]) && all(isfinite(Tgoal(:)))
+                obj.TargetIkTriadTf.Matrix = double(Tgoal);
+                obj.TargetIkTriadTf.Visible = 'on';
+            else
+                obj.TargetIkTriadTf.Visible = 'off';
+            end
+        end
+
+        function updateTcpTraces(obj, realTcpMat, plannedTcpMat)
+        %UPDATETCPTRACES Met à jour la trace 3D réelle (cyan) et la trace prévue/consigne (pointillé).
+            if ~isempty(obj.RealTcpLine) && isgraphics(obj.RealTcpLine)
+                if nargin >= 2 && ~isempty(realTcpMat) && size(realTcpMat, 1) == 3
+                    obj.RealTcpLine.XData = realTcpMat(1, :);
+                    obj.RealTcpLine.YData = realTcpMat(2, :);
+                    obj.RealTcpLine.ZData = realTcpMat(3, :);
+                else
+                    obj.RealTcpLine.XData = nan;
+                    obj.RealTcpLine.YData = nan;
+                    obj.RealTcpLine.ZData = nan;
+                end
+            end
+            if nargin >= 3 && ~isempty(obj.PlannedTcpLine) && isgraphics(obj.PlannedTcpLine)
+                if ~isempty(plannedTcpMat) && size(plannedTcpMat, 1) == 3
+                    obj.PlannedTcpLine.XData = plannedTcpMat(1, :);
+                    obj.PlannedTcpLine.YData = plannedTcpMat(2, :);
+                    obj.PlannedTcpLine.ZData = plannedTcpMat(3, :);
+                else
+                    obj.PlannedTcpLine.XData = nan;
+                    obj.PlannedTcpLine.YData = nan;
+                    obj.PlannedTcpLine.ZData = nan;
+                end
+            end
+        end
+
+        function setShowWorkspaceEnvelope(obj, tf)
+        %SETSHOWWORKSPACEENVELOPE Active/masque l'enveloppe de travail 3D mise en cache (.mat hors Git).
+            obj.ShowWorkspace = logical(tf);
+            if obj.ShowWorkspace && (isempty(obj.WorkspacePatch) || ~isgraphics(obj.WorkspacePatch))
+                cloud = obj.ModelSpec.getOrComputeWorkspaceCloud(2200, false);
+                obj.WorkspacePatch = patch('Parent', obj.Axes, ...
+                    'Faces', double(cloud.BoundaryFaces), ...
+                    'Vertices', double(cloud.Points), ...
+                    'FaceColor', [0.16, 0.72, 0.92], ...
+                    'FaceAlpha', 0.10, ...
+                    'EdgeColor', [0.22, 0.78, 0.96], ...
+                    'EdgeAlpha', 0.14, ...
+                    'FaceLighting', 'none', ...
+                    'HitTest', 'off', ...
+                    'PickableParts', 'none');
+            end
+            if ~isempty(obj.WorkspacePatch) && isgraphics(obj.WorkspacePatch)
+                obj.WorkspacePatch.Visible = onOffStr(obj.ShowWorkspace);
+            end
         end
     end
 
@@ -129,6 +232,7 @@ classdef SceneRenderer < handle
             ax = obj.Axes;
             cla(ax);
             hold(ax, 'on');
+            obj.WorkspacePatch = [];
 
             spec = obj.ModelSpec;
             reachLim = 0.55;
@@ -145,56 +249,41 @@ classdef SceneRenderer < handle
             ax.ZLimMode = 'manual';
             ax.DataAspectRatio = [1 1 1];
 
-            % Éclairage studio double source (clé chaude + débouchage froid)
             light(ax, 'Position', [0.9, -1.0, 1.5], 'Style', 'infinite', 'Color', [1.00, 0.98, 0.94]);
             light(ax, 'Position', [-1.1, 0.9, 0.6], 'Style', 'infinite', 'Color', [0.42, 0.50, 0.64]);
 
-            % Sol quadrillé Z = 0 (plan de table de sécurité)
             obj.FloorGroup = obj.buildFloorGrid(ax, reachLim);
 
-            % Construction de l'arbre hgtransform du robot réel
-            B = spec.NumBodies;
-            obj.RealBodyTfs = gobjects(B + 1, 1);
-            obj.RealPatches = cell(B + 1, 1);
-            for idx = 1:(B + 1)
-                hTf = hgtransform('Parent', ax, 'HitTest', 'off', 'PickableParts', 'none');
-                obj.RealBodyTfs(idx) = hTf;
-                vm = spec.VisualMeshes(idx);
-                if vm.HasMesh && ~isempty(vm.Faces) && ~isempty(vm.Vertices)
-                    hp = patch('Parent', hTf, ...
-                        'Faces', vm.Faces, ...
-                        'Vertices', vm.Vertices, ...
-                        'FaceColor', vm.Color, ...
-                        'FaceAlpha', 1.0, ...
-                        'EdgeColor', 'none', ...
-                        'FaceLighting', 'gouraud', ...
-                        'AmbientStrength', 0.42, ...
-                        'DiffuseStrength', 0.76, ...
-                        'SpecularStrength', 0.30, ...
-                        'SpecularExponent', 20, ...
-                        'BackFaceLighting', 'reverselit', ...
-                        'HitTest', 'off', ...
-                        'PickableParts', 'none');
-                    obj.RealPatches{idx} = hp;
-                end
-            end
+            % 1. Robot RÉEL (opaque, couleurs fidèles par corps)
+            obj.RealBodyTfs = buildRobotRig(ax, spec, [], 1.0, 'on');
+            % 2. Fantôme CONSIGNE (bleu semi-transparent, masqué tant qu'aucune consigne n'est active)
+            obj.CmdBodyTfs = buildRobotRig(ax, spec, [0.16, 0.58, 0.98], 0.25, 'off');
+            % 3. Fantôme PRÉVISUALISATION (orange semi-transparent, animé avant envoi)
+            obj.PreviewBodyTfs = buildRobotRig(ax, spec, [0.98, 0.54, 0.12], 0.34, 'off');
 
-            % Repères optionnels (Base Z=0 + TCP mobile)
+            % Traces 3D du TCP (réelle continue + prévue/consigne pointillée)
+            obj.RealTcpLine = line('Parent', ax, 'XData', nan, 'YData', nan, 'ZData', nan, ...
+                'Color', [0.18, 0.90, 0.78], 'LineWidth', 1.8, 'HitTest', 'off', 'PickableParts', 'none');
+            obj.PlannedTcpLine = line('Parent', ax, 'XData', nan, 'YData', nan, 'ZData', nan, ...
+                'Color', [0.98, 0.64, 0.20], 'LineStyle', '--', 'LineWidth', 1.8, ...
+                'HitTest', 'off', 'PickableParts', 'none');
+
             visStr = onOffStr(obj.ShowFrames);
             obj.BaseTriadGroup = buildTriadGraphics(ax, 0.09, 2.2, visStr);
             obj.TcpTriadTf = hgtransform('Parent', ax, 'Visible', visStr, 'HitTest', 'off', 'PickableParts', 'none');
             buildTriadGraphics(obj.TcpTriadTf, 0.075, 2.0, 'on');
 
-            title(ax, sprintf('%s — Scène 3D Temps Réel (%s)', ...
-                spec.DisplayName, ternaryLabel(spec.UsesStlMeshes, 'Maillage STL', 'Primitives URDF')), ...
-                'Color', [0.88, 0.92, 0.97], 'FontWeight', 'bold');
+            obj.TargetIkTriadTf = hgtransform('Parent', ax, 'Visible', 'off', 'HitTest', 'off', 'PickableParts', 'none');
+            buildTriadGraphics(obj.TargetIkTriadTf, 0.085, 2.6, 'on');
+
+            title(ax, sprintf('%s — Réel (STL) · Consigne (Bleu) · Prévisualisation (Orange)', ...
+                spec.DisplayName), 'Color', [0.88, 0.92, 0.97], 'FontSize', 11, 'FontWeight', 'bold');
 
             obj.updateRealPose(spec.HomeConfig, true);
         end
 
         function grp = buildFloorGrid(~, ax, lim)
             grp = hggroup('Parent', ax, 'HitTest', 'off', 'PickableParts', 'none');
-            % Dalle de table subtile à Z = 0
             patch('Parent', grp, ...
                 'Faces', [1 2 3 4], ...
                 'Vertices', [-lim -lim -0.001; lim -lim -0.001; lim lim -0.001; -lim lim -0.001], ...
@@ -204,7 +293,6 @@ classdef SceneRenderer < handle
                 'FaceLighting', 'none', ...
                 'HitTest', 'off', 'PickableParts', 'none');
 
-            % Quadrillage métrique tous les 10 cm
             step = 0.10;
             ticks = -floor(lim / step) * step : step : floor(lim / step) * step;
             nT = numel(ticks);
@@ -224,12 +312,63 @@ classdef SceneRenderer < handle
             line('Parent', grp, 'XData', xLines, 'YData', yLines, 'ZData', zLines, ...
                 'Color', [0.22, 0.28, 0.37], 'LineWidth', 0.7, 'HitTest', 'off', 'PickableParts', 'none');
 
-            % Cercle de portée nominale (0,44 m sur Ned / Ned 2, 0,85 m sur UR5e)
             rNom = min(lim * 0.82, 0.44 + 0.41 * (lim > 0.7));
             th = linspace(0, 2*pi, 96);
             line('Parent', grp, 'XData', rNom * cos(th), 'YData', rNom * sin(th), 'ZData', zeros(size(th)), ...
                 'Color', [0.19, 0.66, 0.87], 'LineStyle', '--', 'LineWidth', 1.0, ...
                 'HitTest', 'off', 'PickableParts', 'none');
+        end
+    end
+end
+
+function tfs = buildRobotRig(ax, spec, overrideColor, alphaVal, initVis)
+    B = spec.NumBodies;
+    tfs = gobjects(B + 1, 1);
+    for idx = 1:(B + 1)
+        hTf = hgtransform('Parent', ax, 'Visible', initVis, 'HitTest', 'off', 'PickableParts', 'none');
+        tfs(idx) = hTf;
+        vm = spec.VisualMeshes(idx);
+        if vm.HasMesh && ~isempty(vm.Faces) && ~isempty(vm.Vertices)
+            if isempty(overrideColor)
+                fCol = vm.Color;
+            else
+                fCol = overrideColor;
+            end
+            patch('Parent', hTf, ...
+                'Faces', vm.Faces, ...
+                'Vertices', vm.Vertices, ...
+                'FaceColor', fCol, ...
+                'FaceAlpha', alphaVal, ...
+                'EdgeColor', 'none', ...
+                'FaceLighting', 'gouraud', ...
+                'AmbientStrength', 0.44, ...
+                'DiffuseStrength', 0.74, ...
+                'SpecularStrength', 0.28, ...
+                'SpecularExponent', 20, ...
+                'BackFaceLighting', 'reverselit', ...
+                'HitTest', 'off', ...
+                'PickableParts', 'none');
+        end
+    end
+end
+
+function applyTransforms(tfs, Tbodies, B)
+    for i = 1:B
+        hTf = tfs(i);
+        if isgraphics(hTf)
+            hTf.Matrix = Tbodies(:, :, i);
+        end
+    end
+end
+
+function setRigVisibility(tfs, visFlag)
+    if isempty(tfs)
+        return;
+    end
+    visStr = onOffStr(visFlag);
+    for i = 1:numel(tfs)
+        if isgraphics(tfs(i)) && ~strcmp(tfs(i).Visible, visStr)
+            tfs(i).Visible = visStr;
         end
     end
 end
@@ -249,13 +388,5 @@ function s = onOffStr(flag)
         s = 'on';
     else
         s = 'off';
-    end
-end
-
-function out = ternaryLabel(cond, a, b)
-    if cond
-        out = a;
-    else
-        out = b;
     end
 end
