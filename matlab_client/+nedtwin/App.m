@@ -41,6 +41,23 @@ classdef App < handle
         RightTabs
         TabJoints
         TabPlanner
+        TabDiag
+
+        % Synoptique vivant de la passerelle (4 étages toujours visibles en haut à droite)
+        GwStagePanels               % 4x1 uigridlayout colorés (vert/orange/rouge)
+        GwStageTitleLabels          % 4x1 uilabel
+        GwStageDetailLabels         % 4x1 uilabel
+        GwRttSummaryLabel           % uilabel RTT + pertes + Domain ID
+        LearningToggleBtn
+
+        % Onglet 3 : Diagnostic Consigne / Réel & Histogramme de latence
+        DiagRowLabels               % 7x1 uilabel (J1..J6 + TCP)
+        ErrorPlotAxes
+        ErrorCurveLines             % 6x1 line
+        HistAxes
+        HistBarHandle
+        HistP95Line
+
         GaugeAxes
         GaugeBarPatches
         GaugeMarkers
@@ -363,6 +380,7 @@ classdef App < handle
         function openNonBlockingRosClient(obj, nodeName)
             obj.Conn = connect_robot( ...
                 'NodeName', nodeName, ...
+                'HeartbeatHz', 5.0, ...
                 'WaitForFirstMessage', false, ...
                 'EnableServices', true, ...
                 'JointCallback', @(msg) obj.onJointStateCallback(msg), ...
@@ -459,12 +477,25 @@ classdef App < handle
                 end
             end
 
+            % Rafraîchissement 10 Hz uniquement sur l'onglet actif (zéro travail CEF sur onglets masqués)
+            activeTab = obj.RightTabs.SelectedTab;
             if mod(obj.TickCounter, 3) == 0 && snap.HasData
-                obj.updateGaugesAndCurves(snap.QReal);
+                if activeTab == obj.TabJoints
+                    obj.updateGaugesAndCurves(snap.QReal);
+                else
+                    histTcp = obj.Buffer.recentHistory(10.0, 120);
+                    if ~isempty(histTcp.TimeRelSec)
+                        obj.Renderer.updateTcpTraces(histTcp.TcpReal, histTcp.CmdTcpPath);
+                    end
+                end
             end
 
-            if mod(obj.TickCounter, 8) == 0
+            % Rafraîchissement 2,5 Hz du synoptique passerelle et de l'onglet Diagnostic (si sélectionné)
+            if mod(obj.TickCounter, 12) == 0
                 obj.refreshBannerAndHealth();
+                if activeTab == obj.TabDiag
+                    obj.updateDiagnosticsWidgets();
+                end
             end
 
             renderMs = toc(tFrameStart) * 1000.0;
@@ -591,13 +622,23 @@ classdef App < handle
                 'BackgroundColor', [0.16 0.32 0.46], 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onQuickSaveSession());
 
-            % === Colonne Droite : Onglets d'ingénierie ===
-            obj.RightTabs = uitabgroup(obj.MainGrid);
-            obj.RightTabs.Layout.Row = 3;
-            obj.RightTabs.Layout.Column = 2;
+            % === Colonne Droite : Synoptique Passerelle (haut) + Onglets d'ingénierie (bas) ===
+            rightCol = uigridlayout(obj.MainGrid, [2, 1]);
+            rightCol.Layout.Row = 3;
+            rightCol.Layout.Column = 2;
+            rightCol.RowHeight = {132, '1x'};
+            rightCol.Padding = [0 0 0 0];
+            rightCol.RowSpacing = 6;
+            rightCol.BackgroundColor = [0.055, 0.070, 0.098];
+
+            obj.buildGatewaySynoptic(rightCol);
+
+            obj.RightTabs = uitabgroup(rightCol);
+            obj.RightTabs.Layout.Row = 2;
 
             obj.buildTabJoints();
             obj.buildTabPlanner();
+            obj.buildTabDiagnostics();
 
             % === Pied de page ===
             obj.StatusFooterLabel = uilabel(obj.MainGrid, ...
@@ -606,6 +647,168 @@ classdef App < handle
                 'BackgroundColor', [0.075, 0.095, 0.130]);
             obj.StatusFooterLabel.Layout.Row = 4;
             obj.StatusFooterLabel.Layout.Column = [1 2];
+        end
+
+        function buildGatewaySynoptic(obj, parentGrid)
+            gwBox = uigridlayout(parentGrid, [3, 1]);
+            gwBox.Layout.Row = 1;
+            gwBox.RowHeight = {20, 74, 26};
+            gwBox.Padding = [8 4 8 4];
+            gwBox.RowSpacing = 4;
+            gwBox.BackgroundColor = [0.088, 0.112, 0.155];
+
+            hdrRow = uigridlayout(gwBox, [1, 2]);
+            hdrRow.Layout.Row = 1;
+            hdrRow.ColumnWidth = {'1x', '1.1x'};
+            hdrRow.Padding = [0 0 0 0];
+            hdrRow.BackgroundColor = [0.088, 0.112, 0.155];
+
+            uilabel(hdrRow, 'Text', 'JUMEAU DE LA PASSERELLE : Ned (ROS 1) ──► Bridge RPi 4 ──► Fast DDS ──► MATLAB', ...
+                'FontSize', 11, 'FontWeight', 'bold', 'FontColor', [0.92 0.96 1.00]);
+            obj.GwRttSummaryLabel = uilabel(hdrRow, ...
+                'Text', 'RTT Heartbeat : -- | Pertes : 0.0 %', ...
+                'FontSize', 11, 'HorizontalAlignment', 'right', 'FontColor', [0.68 0.88 0.98]);
+
+            cardsRow = uigridlayout(gwBox, [1, 7]);
+            cardsRow.Layout.Row = 2;
+            cardsRow.ColumnWidth = {'1x', 18, '1x', 18, '1x', 18, '1x'};
+            cardsRow.Padding = [0 0 0 0];
+            cardsRow.ColumnSpacing = 2;
+            cardsRow.BackgroundColor = [0.088, 0.112, 0.155];
+
+            obj.GwStagePanels = gobjects(4, 1);
+            obj.GwStageTitleLabels = gobjects(4, 1);
+            obj.GwStageDetailLabels = gobjects(4, 1);
+            initTitles = {'1. Ned (ROS 1)', '2. Bridge RPi 4', '3. Fast DDS', '4. MATLAB UI'};
+            for s = 1:4
+                colPos = 2 * s - 1;
+                card = uigridlayout(cardsRow, [2, 1]);
+                card.Layout.Column = colPos;
+                card.RowHeight = {26, '1x'};
+                card.Padding = [6 4 6 4];
+                card.RowSpacing = 1;
+                card.BackgroundColor = [0.14, 0.22, 0.30];
+                obj.GwStagePanels(s) = card;
+
+                obj.GwStageTitleLabels(s) = uilabel(card, ...
+                    'Text', initTitles{s}, 'FontWeight', 'bold', 'FontSize', 11, ...
+                    'FontColor', [0.98 0.99 1.00]);
+                obj.GwStageDetailLabels(s) = uilabel(card, ...
+                    'Text', 'Initialisation...', 'FontSize', 10, 'WordWrap', 'on', ...
+                    'FontColor', [0.86 0.92 0.98]);
+
+                if s < 4
+                    arr = uilabel(cardsRow, 'Text', '➔', 'FontSize', 14, 'FontWeight', 'bold', ...
+                        'HorizontalAlignment', 'center', 'FontColor', [0.48 0.72 0.95]);
+                    arr.Layout.Column = colPos + 1;
+                end
+            end
+
+            % Barre d'actions Couche 2 Niryo Ned (std_srvs/Trigger & SetBool, 0 ros2genmsg)
+            c2Bar = uigridlayout(gwBox, [1, 4]);
+            c2Bar.Layout.Row = 3;
+            c2Bar.ColumnWidth = {'1.4x', 135, 165, 130};
+            c2Bar.Padding = [0 0 0 0];
+            c2Bar.ColumnSpacing = 6;
+            c2Bar.BackgroundColor = [0.088, 0.112, 0.155];
+
+            uilabel(c2Bar, 'Text', 'Services Couche 2 (std_srvs, zéro ros2genmsg) :', ...
+                'FontSize', 10, 'FontColor', [0.72 0.80 0.90]);
+            uibutton(c2Bar, 'Text', '⚙ Calibrer Ned', ...
+                'BackgroundColor', [0.18 0.28 0.42], 'FontColor', 'w', 'FontSize', 10, ...
+                'ButtonPushedFcn', @(~, ~) obj.onCalibrateClicked());
+            obj.LearningToggleBtn = uibutton(c2Bar, 'state', ...
+                'Text', '🔓 Learning Mode OFF', 'Value', false, ...
+                'BackgroundColor', [0.18 0.28 0.42], 'FontColor', 'w', 'FontSize', 10, ...
+                'ValueChangedFcn', @(src, ~) obj.onLearningModeToggled(src.Value));
+            uibutton(c2Bar, 'Text', '🧹 Effacer Traces', ...
+                'BackgroundColor', [0.20 0.24 0.32], 'FontColor', 'w', 'FontSize', 10, ...
+                'ButtonPushedFcn', @(~, ~) obj.Renderer.updateTcpTraces([], []));
+        end
+
+        function buildTabDiagnostics(obj)
+            obj.TabDiag = uitab(obj.RightTabs, 'Title', '3. Diagnostic Consigne/Réel', ...
+                'BackgroundColor', [0.082, 0.105, 0.145]);
+
+            dGrid = uigridlayout(obj.TabDiag, [3, 1]);
+            dGrid.RowHeight = {152, '1x', '0.95x'};
+            dGrid.Padding = [6 6 6 6];
+            dGrid.RowSpacing = 6;
+            dGrid.BackgroundColor = [0.082, 0.105, 0.145];
+
+            % Tableau synthétique RMS / Max / Temps d'établissement par axe + TCP
+            tblGrid = uigridlayout(dGrid, [8, 1]);
+            tblGrid.Layout.Row = 1;
+            tblGrid.RowHeight = repmat({'1x'}, 1, 8);
+            tblGrid.Padding = [8 4 8 4];
+            tblGrid.RowSpacing = 1;
+            tblGrid.BackgroundColor = [0.095, 0.122, 0.168];
+
+            uilabel(tblGrid, ...
+                'Text', 'Axe       | Écart actuel   | Erreur RMS     | Erreur Crête   | Temps établ. (1°)', ...
+                'FontName', 'Consolas', 'FontSize', 10, 'FontWeight', 'bold', ...
+                'FontColor', [0.68 0.86 1.00]);
+
+            obj.DiagRowLabels = gobjects(7, 1);
+            for r = 1:7
+                if r <= 6
+                    tag = sprintf('Axe J%d    |      --        |      --        |      --        |      --', r);
+                else
+                    tag = 'TCP 3D    |   (norme mm)   |    -- mm       |    -- mm       |   Trace cyan/or.';
+                end
+                obj.DiagRowLabels(r) = uilabel(tblGrid, ...
+                    'Text', tag, 'FontName', 'Consolas', 'FontSize', 10, ...
+                    'FontColor', [0.88 0.93 0.98]);
+            end
+
+            % Courbes d'erreur de suivi e_i(t) = q_des - q_real (deg)
+            obj.ErrorPlotAxes = uiaxes(dGrid);
+            obj.ErrorPlotAxes.Layout.Row = 2;
+            obj.ErrorPlotAxes.Toolbar.Visible = 'off';
+            eax = obj.ErrorPlotAxes;
+            hold(eax, 'on');
+            grid(eax, 'on');
+            eax.Color = [0.075, 0.098, 0.135];
+            eax.XColor = [0.68, 0.75, 0.84];
+            eax.YColor = [0.68, 0.75, 0.84];
+            eax.GridColor = [0.25, 0.31, 0.40];
+            eax.XLim = [-10, 0];
+            xlabel(eax, 'Temps relatif (s)');
+            ylabel(eax, 'Erreur (deg)');
+            title(eax, 'Erreur de Suivi Consigne - Réel (bande établissement ±1°)', ...
+                'Color', [0.90 0.94 0.99], 'FontSize', 10, 'FontWeight', 'bold');
+            line(eax, [-10 0], [1 1], 'Color', [0.45 0.75 0.55], 'LineStyle', '--');
+            line(eax, [-10 0], [-1 -1], 'Color', [0.45 0.75 0.55], 'LineStyle', '--');
+
+            palette = [
+                0.22 0.70 0.96; 0.96 0.56 0.18; 0.26 0.86 0.52;
+                0.92 0.36 0.62; 0.72 0.52 0.98; 0.96 0.84 0.24
+            ];
+            obj.ErrorCurveLines = gobjects(6, 1);
+            for k = 1:6
+                obj.ErrorCurveLines(k) = line(eax, nan, nan, 'Color', palette(k, :), 'LineWidth', 1.3);
+            end
+
+            % Histogramme de période / latence inter-messages /joint_states
+            obj.HistAxes = uiaxes(dGrid);
+            obj.HistAxes.Layout.Row = 3;
+            obj.HistAxes.Toolbar.Visible = 'off';
+            hax = obj.HistAxes;
+            hold(hax, 'on');
+            grid(hax, 'on');
+            hax.Color = [0.075, 0.098, 0.135];
+            hax.XColor = [0.68, 0.75, 0.84];
+            hax.YColor = [0.68, 0.75, 0.84];
+            hax.GridColor = [0.25, 0.31, 0.40];
+            hax.XLim = [0, 50];
+            xlabel(hax, 'Période inter-messages DDS (ms)');
+            ylabel(hax, 'Occurrences');
+            title(hax, 'Histogramme de Latence / Période /joint\_states (cible 20 ms @ 50 Hz)', ...
+                'Color', [0.90 0.94 0.99], 'FontSize', 10, 'FontWeight', 'bold');
+            binsCenters = 1:2:49;
+            obj.HistBarHandle = bar(hax, binsCenters, zeros(size(binsCenters)), 0.85, ...
+                'FaceColor', [0.22 0.66 0.88], 'EdgeColor', 'none');
+            obj.HistP95Line = line(hax, [20 20], [0 1], 'Color', [0.98 0.60 0.18], 'LineWidth', 1.6, 'LineStyle', '--');
         end
 
         function buildTabJoints(obj)
@@ -1094,9 +1297,9 @@ classdef App < handle
                 obj.GaugeBarPatches(k).FaceColor = barCol;
                 obj.GaugeMarkers(k).XData = uClamped;
 
-                obj.GaugeValueLabels(k).Text = sprintf('J%d: %+6.1f° [%+.0f°..%+.0f°]', ...
-                    k, qDeg(k), lo, hi);
-                obj.GaugeValueLabels(k).FontColor = txtCol;
+                setTextIfChanged(obj.GaugeValueLabels(k), sprintf('J%d: %+6.1f° [%+.0f°..%+.0f°]', ...
+                    k, qDeg(k), lo, hi));
+                setFgIfChanged(obj.GaugeValueLabels(k), txtCol);
             end
 
             hist = obj.Buffer.recentHistory(10.0, 220);
@@ -1130,17 +1333,112 @@ classdef App < handle
             end
 
             if isgraphics(obj.HeaderBannerLabel)
-                obj.HeaderBannerLabel.BackgroundColor = bgCol;
-                obj.HeaderBannerLabel.Text = sprintf('  %s  |  %s  |  %s  |  RTT: %s', ...
-                    icon, rep.BannerText, rep.Stage3.Title, rep.RttText);
+                setBgIfChanged(obj.HeaderBannerLabel, bgCol);
+                setTextIfChanged(obj.HeaderBannerLabel, sprintf('  %s  |  %s  |  %s  |  RTT: %s', ...
+                    icon, rep.BannerText, rep.Stage3.Title, rep.RttText));
             end
 
             if isgraphics(obj.PerfBadgeLabel)
                 memDelta = max(0.0, readMatlabMemoryMb() - obj.BaselineMemMb);
                 latVal = obj.Health.MeanDisplayLatencyMs;
                 if isfinite(latVal), latTxt = sprintf('%.0f ms', latVal); else, latTxt = '--'; end
-                obj.PerfBadgeLabel.Text = sprintf('%.0f FPS · %.1f ms/img · Lat %s · +%0.0f Mo', ...
-                    obj.Health.RenderFps, obj.Health.MeanRenderMs, latTxt, memDelta);
+                setTextIfChanged(obj.PerfBadgeLabel, sprintf('%.0f FPS · %.1f ms/img · Lat %s · +%0.0f Mo', ...
+                    obj.Health.RenderFps, obj.Health.MeanRenderMs, latTxt, memDelta));
+            end
+
+            % Mise à jour différentielle des 4 cartes du synoptique passerelle (évite les IPC CEF redondants)
+            stages = {rep.Stage1, rep.Stage2, rep.Stage3, rep.Stage4};
+            for s = 1:4
+                if ~isempty(obj.GwStagePanels) && isgraphics(obj.GwStagePanels(s))
+                    st = stages{s};
+                    setBgIfChanged(obj.GwStagePanels(s), stageLevelColor(st.Level));
+                    setTextIfChanged(obj.GwStageTitleLabels(s), st.Title);
+                    setTextIfChanged(obj.GwStageDetailLabels(s), st.Detail);
+                end
+            end
+            if ~isempty(obj.GwRttSummaryLabel) && isgraphics(obj.GwRttSummaryLabel)
+                setTextIfChanged(obj.GwRttSummaryLabel, sprintf('RTT: %s | Pertes: %.1f %% | Dom %d', ...
+                    rep.RttText, streamStats.DropPct, obj.DomainID));
+            end
+        end
+
+        function updateDiagnosticsWidgets(obj)
+            if isempty(obj.DiagRowLabels) || ~all(isgraphics(obj.DiagRowLabels))
+                return;
+            end
+            diag = obj.Buffer.computeTrackingDiagnostics(12.0, deg2rad(1.0));
+            N = min(6, obj.ModelSpec.NumJoints);
+
+            if diag.HasCommand
+                for j = 1:N
+                    if isfinite(diag.SettlingTimeSec(j))
+                        tsStr = sprintf('%5.2f s', diag.SettlingTimeSec(j));
+                    else
+                        tsStr = 'en cours';
+                    end
+                    obj.DiagRowLabels(j).Text = sprintf('Axe J%d    |   %+7.2f°     |    %6.2f°     |    %6.2f°     |   %s', ...
+                        j, diag.CurrentErrorDeg(j), diag.RmsErrorDeg(j), diag.MaxErrorDeg(j), tsStr);
+                end
+                obj.DiagRowLabels(7).Text = sprintf('TCP 3D    |   Trace cyan   |   %6.1f mm    |   %6.1f mm    |   Prévu: pointillé', ...
+                    diag.TcpRmsErrorMm, diag.TcpMaxErrorMm);
+            end
+
+            hist = obj.Buffer.recentHistory(10.0, 180);
+            if ~isempty(hist.TimeRelSec) && any(isfinite(hist.ErrorRad(:)))
+                errDeg = rad2deg(hist.ErrorRad(1:N, :));
+                for j = 1:N
+                    obj.ErrorCurveLines(j).XData = hist.TimeRelSec;
+                    obj.ErrorCurveLines(j).YData = errDeg(j, :);
+                end
+            end
+
+            st = obj.Buffer.computeStreamStats(8.0, 50.0);
+            if ~isempty(st.PeriodsMs) && isgraphics(obj.HistBarHandle)
+                edges = 0:2:50;
+                counts = histcounts(min(49.9, max(0.1, st.PeriodsMs)), edges);
+                obj.HistBarHandle.YData = counts;
+                maxC = max([counts, 5]);
+                obj.HistAxes.YLim = [0, ceil(maxC * 1.15)];
+                if isfinite(st.P95PeriodMs)
+                    p95Clamped = min(49.5, st.P95PeriodMs);
+                    obj.HistP95Line.XData = [p95Clamped, p95Clamped];
+                    obj.HistP95Line.YData = [0, maxC * 1.1];
+                end
+            end
+        end
+
+        function onCalibrateClicked(obj)
+            if ~obj.HasConn
+                obj.setFooterStatus('Calibration indisponible hors connexion ROS 2.', [0.98 0.65 0.35]);
+                return;
+            end
+            [ok, msg] = obj.Conn.callCalibrate(5.0);
+            if ok
+                obj.setFooterStatus(['[CALIBRATION OK] ' msg], [0.55 0.92 0.72]);
+            else
+                obj.setFooterStatus(['[CALIBRATION REFUSÉE] ' msg], [0.98 0.52 0.45]);
+            end
+        end
+
+        function onLearningModeToggled(obj, enableVal)
+            if ~obj.HasConn
+                obj.LearningToggleBtn.Value = false;
+                obj.setFooterStatus('Learning Mode indisponible hors connexion ROS 2.', [0.98 0.65 0.35]);
+                return;
+            end
+            [ok, msg] = obj.Conn.callLearningMode(logical(enableVal), 3.0);
+            if ok
+                if enableVal
+                    obj.LearningToggleBtn.Text = '🔓 Learning Mode ON';
+                    obj.LearningToggleBtn.BackgroundColor = [0.75 0.44 0.10];
+                else
+                    obj.LearningToggleBtn.Text = '🔒 Learning Mode OFF';
+                    obj.LearningToggleBtn.BackgroundColor = [0.18 0.28 0.42];
+                end
+                obj.setFooterStatus(['[LEARNING MODE] ' msg], [0.68 0.88 0.98]);
+            else
+                obj.LearningToggleBtn.Value = ~logical(enableVal);
+                obj.setFooterStatus(['[LEARNING MODE ERREUR] ' msg], [0.98 0.52 0.45]);
             end
         end
 
@@ -1200,4 +1498,35 @@ end
 
 function s = ternaryPlay(isPlaying)
     if isPlaying, s = 'Lecture'; else, s = 'Pause'; end
+end
+
+function col = stageLevelColor(lvl)
+    switch char(lvl)
+        case 'OK'
+            col = [0.12, 0.42, 0.26];
+        case 'WARN'
+            col = [0.62, 0.38, 0.08];
+        case 'ERROR'
+            col = [0.62, 0.14, 0.15];
+        otherwise
+            col = [0.22, 0.24, 0.36];
+    end
+end
+
+function setTextIfChanged(h, newTxt)
+    if ~strcmp(h.Text, newTxt)
+        h.Text = newTxt;
+    end
+end
+
+function setBgIfChanged(h, newCol)
+    if max(abs(double(h.BackgroundColor) - double(newCol))) > 1e-3
+        h.BackgroundColor = newCol;
+    end
+end
+
+function setFgIfChanged(h, newCol)
+    if max(abs(double(h.FontColor) - double(newCol))) > 1e-3
+        h.FontColor = newCol;
+    end
 end

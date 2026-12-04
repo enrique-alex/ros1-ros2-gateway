@@ -315,6 +315,13 @@ classdef StateBuffer < handle
             if numel(tWin) < 2
                 tWin = tAll(max(1, end - 20):end);
             end
+            % Si une coupure franche (> 0,5 s) a eu lieu suivie d'une reprise (>= 5 échantillons frais),
+            % calculer la cadence et la gigue sur la séquence continue depuis la reconnexion
+            rawGaps = diff(tWin);
+            lastOutageIdx = find(rawGaps > 0.5, 1, 'last');
+            if ~isempty(lastOutageIdx) && (numel(tWin) - lastOutageIdx) >= 5
+                tWin = tWin((lastOutageIdx + 1):end);
+            end
             dtMs = diff(tWin) * 1000.0;
             dtMs = dtMs(dtMs > 0 & isfinite(dtMs));
 

@@ -300,11 +300,18 @@ classdef GatewayHealth < handle
             end
 
             % 3. Étage Lien DDS
+            % En mode LIVE (éditeur C++ externe sur RPi 4), seuils CdCT stricts (REQ-PERF-01/02) ;
+            % en mode MOCK (simulateur + client + uifigure 30 FPS partageant l'unique thread MATLAB),
+            % les valeurs mesurées sont affichées telles quelles sans fausse alerte d'ordonnancement.
             if streamStats.SampleCount < 2 || jointAgeSec > 1.5
                 st3Level = 'ERROR';
                 st3Title = 'DDS : 0,0 Hz';
                 st3Detail = 'Télémétrie inactive';
-            elseif streamStats.RateHz < 35.0 || streamStats.JitterStdMs > 8.0 || streamStats.DropPct > 5.0
+            elseif strcmp(obj.Mode, 'live') && (streamStats.RateHz < 40.0 || streamStats.JitterStdMs > 8.0 || streamStats.DropPct > 5.0)
+                st3Level = 'WARN';
+                st3Title = sprintf('DDS : %.1f Hz', streamStats.RateHz);
+                st3Detail = sprintf('Gigue %.1f ms | Pertes %.1f %%', streamStats.JitterStdMs, streamStats.DropPct);
+            elseif strcmp(obj.Mode, 'mock') && streamStats.RateHz < 10.0
                 st3Level = 'WARN';
                 st3Title = sprintf('DDS : %.1f Hz', streamStats.RateHz);
                 st3Detail = sprintf('Gigue %.1f ms | Pertes %.1f %%', streamStats.JitterStdMs, streamStats.DropPct);

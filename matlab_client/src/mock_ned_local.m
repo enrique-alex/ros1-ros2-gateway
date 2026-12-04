@@ -190,7 +190,25 @@ function sim = mock_ned_local(varargin)
     end
 
     function setTelemetryPaused(flag)
+        wasPaused = state.pausedTelemetry;
         state.pausedTelemetry = logical(flag);
+        if wasPaused && ~state.pausedTelemetry
+            nowResume = toc(state.t0);
+            state.lastJointPubSec = nowResume;
+            state.lastMatlabHbSec = nowResume;
+            if enableGwMock && ~isempty(wdPub) && isvalid(wdPub)
+                snap = struct( ...
+                    'state', 'OK', ...
+                    'reason', 'Liens nominaux (reprise flux)', ...
+                    'joint_age_sec', 0.0, ...
+                    'matlab_age_sec', 0.0, ...
+                    'timeout_sec', 1.5, ...
+                    'timestamp_unix', round(posixtime(datetime('now', 'TimeZone', 'UTC')), 3));
+                wdMsg.data = sanitizeAscii(jsonencode(snap));
+                send(wdPub, wdMsg);
+            end
+            publishNedStatusNow();
+        end
     end
 
     function setWatchdogOverride(modeStr)
@@ -395,7 +413,7 @@ function sim = mock_ned_local(varargin)
             send(jointPub, jsMsg);
             state.lastJointPubSec = nowSec;
 
-            if mod(state.tickCount, 2) == 0
+            if mod(state.tickCount, 5) == 0
                 halfYaw = 0.5 * state.q(1);
                 dynTfMsg.transforms(1).header.stamp.sec = secPart;
                 dynTfMsg.transforms(1).header.stamp.nanosec = nsecPart;
