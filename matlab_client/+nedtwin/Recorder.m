@@ -278,6 +278,187 @@ classdef Recorder < handle
                 qDes = nan(size(qReal));
             end
         end
+
+        function videoInfo = exportVideo(obj, outFilePath, varargin)
+        %EXPORTVIDEO Exporte la session ou la fenêtre App en vidéo .mp4 (VideoWriter) ou animation .gif.
+            p = inputParser;
+            addRequired(p, 'outFilePath', @(x) (ischar(x) || isstring(x)) && strlength(string(x)) > 0);
+            addParameter(p, 'App', [], @(x) true);
+            addParameter(p, 'ModelSpec', [], @(x) true);
+            addParameter(p, 'DurationSec', [], @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x > 0));
+            addParameter(p, 'Fps', [], @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x >= 2 && x <= 60));
+            addParameter(p, 'MaxWidthPx', 0, @(x) isnumeric(x) && isscalar(x) && x >= 0);
+            parse(p, outFilePath, varargin{:});
+
+            outPath = char(string(p.Results.outFilePath));
+            [outDir, ~, ext] = fileparts(outPath);
+            extLower = lower(ext);
+            if ~ismember(extLower, {'.mp4', '.gif'})
+                error('nedtwin:Recorder:UnsupportedVideoExt', ...
+                    'Format vidéo "%s" non supporté (attendu : .mp4 ou .gif).', ext);
+            end
+            if ~isempty(outDir) && ~isfolder(outDir)
+                mkdir(outDir);
+            end
+
+            appObj = p.Results.App;
+            useApp = ~isempty(appObj) && isprop(appObj, 'Figure') && ~isempty(appObj.Figure) && isgraphics(appObj.Figure);
+            if ~useApp && ~obj.HasSession
+                error('nedtwin:Recorder:EmptySession', ...
+                    'Aucune session chargée pour l''export vidéo autonome.');
+            end
+
+            fps = p.Results.Fps;
+            if isempty(fps)
+                if strcmp(extLower, '.gif')
+                    fps = 12;
+                else
+                    fps = 24;
+                end
+            else
+                fps = round(double(fps));
+            end
+
+            dur = p.Results.DurationSec;
+            if isempty(dur)
+                if obj.HasSession
+                    dur = min(obj.DurationSec, 6.0);
+                else
+                    dur = 4.0;
+                end
+            else
+                dur = double(dur);
+            end
+            nFrames = max(2, round(dur * fps));
+            tGrid = linspace(0.0, dur, nFrames);
+
+            maxWidthPx = round(double(p.Results.MaxWidthPx));
+            if maxWidthPx == 0 && strcmp(extLower, '.gif')
+                maxWidthPx = 960;
+            end
+
+            % Préparer la scène autonome hors écran si aucune instance App n'est fournie
+            figTmp = [];
+            rendTmp = [];
+            tcpTraceAcc = zeros(3, 0);
+            cmdTraceAll = zeros(3, 0);
+            if ~useApp
+                spec = p.Results.ModelSpec;
+                if isempty(spec)
+                    mKey = 'ned';
+                    if isfield(obj.Session, 'ModelKey') && ismember(obj.Session.ModelKey, {'ned', 'ned2', 'ur5e'})
+                        mKey = obj.Session.ModelKey;
+                    end
+                    spec = nedtwin.RobotModelSpec.load(mKey);
+                end
+                figTmp = figure('Visible', 'off', 'HandleVisibility', 'off', ...
+                    'Color', [0.068, 0.082, 0.106], 'Position', [80, 80, 960, 540]);
+                figGuard = onCleanup(@() safeCloseFig(figTmp)); %#ok<NASGU>
+                axTmp = axes('Parent', figTmp, 'Position', [0.06, 0.08, 0.88, 0.84]);
+                rendTmp = nedtwin.SceneRenderer(axTmp, spec);
+                if isfield(obj.Session, 'QDes') && ~isempty(obj.Session.QDes) && any(isfinite(obj.Session.QDes(:)))
+                    M = size(obj.Session.QDes, 2);
+                    stride = unique(round(linspace(1, M, min(M, 120))));
+                    for sIdx = stride
+                        qdCol = obj.Session.QDes(:, sIdx);
+                        if all(isfinite(qdCol))
+                            [~, pDes] = spec.forwardKinematics(qdCol);
+                            cmdTraceAll(:, end + 1) = pDes; %#ok<AGROW>
+                        end
+                    end
+                end
+            end
+
+            vw = [];
+            if strcmp(extLower, '.mp4')
+                try
+                    vw = VideoWriter(outPath, 'MPEG-4');
+                    vw.Quality = 90;
+                catch
+                    vw = VideoWriter(outPath, 'Motion JPEG AVI');
+                end
+                vw.FrameRate = fps;
+                open(vw);
+                vwGuard = onCleanup(@() safeCloseVideoWriter(vw)); %#ok<NASGU>
+            end
+
+            targetH = 0;
+            targetW = 0;
+            delaySec = 1.0 / fps;
+
+            for fIdx = 1:nFrames
+                tk = tGrid(fIdx);
+                if useApp
+                    if strcmp(appObj.Mode, 'replay')
+                        appObj.renderDeterministicReplayFrame(tk);
+                    else
+                        drawnow;
+                        if fIdx < nFrames
+                            pause(delaySec);
+                        end
+                    end
+                    rgb = captureFigureRgb(appObj.Figure);
+                else
+                    [qR, ~, qD] = obj.sampleAt(tk);
+                    rendTmp.updateRealPose(qR, true);
+                    if all(isfinite(qD))
+                        rendTmp.setCommandGhostPose(qD, true);
+                    end
+                    [~, pReal] = spec.forwardKinematics(qR);
+                    tcpTraceAcc(:, end + 1) = pReal; %#ok<AGROW>
+                    rendTmp.updateTcpTraces(tcpTraceAcc, cmdTraceAll);
+                    title(rendTmp.Axes, sprintf('%s  |  Relecture session  |  t = %05.2f / %05.2f s', ...
+                        spec.DisplayName, tk, dur), 'Color', [0.90 0.94 0.99], 'FontSize', 11, 'FontWeight', 'bold');
+                    drawnow;
+                    fr = getframe(figTmp);
+                    rgb = fr.cdata;
+                end
+
+                if maxWidthPx > 0 && size(rgb, 2) > maxWidthPx
+                    rgb = downscaleRgbBilinear(rgb, maxWidthPx);
+                end
+
+                if fIdx == 1
+                    % Dimensions paires requises par l'encodeur H.264 MPEG-4 sous Windows
+                    targetH = max(2, 2 * floor(size(rgb, 1) / 2));
+                    targetW = max(2, 2 * floor(size(rgb, 2) / 2));
+                end
+                rgb = conformFrameSize(rgb, targetH, targetW);
+
+                if strcmp(extLower, '.mp4')
+                    writeVideo(vw, rgb);
+                else
+                    [indImg, cmap] = rgb2ind(rgb, 256);
+                    if fIdx == 1
+                        imwrite(indImg, cmap, outPath, 'gif', 'LoopCount', Inf, 'DelayTime', delaySec);
+                    else
+                        imwrite(indImg, cmap, outPath, 'gif', 'WriteMode', 'append', 'DelayTime', delaySec);
+                    end
+                end
+            end
+
+            if ~isempty(vw)
+                clear vwGuard;
+            end
+            if ~isempty(figTmp)
+                clear figGuard;
+            end
+
+            fMeta = dir(outPath);
+            fileBytes = 0;
+            if ~isempty(fMeta)
+                fileBytes = double(fMeta(1).bytes);
+            end
+            videoInfo = struct( ...
+                'OutputPath', outPath, ...
+                'Format', extLower(2:end), ...
+                'FrameCount', nFrames, ...
+                'Fps', fps, ...
+                'DurationSec', dur, ...
+                'WidthPx', targetW, ...
+                'HeightPx', targetH, ...
+                'FileSizeBytes', fileBytes);
+        end
     end
 end
 
@@ -348,4 +529,67 @@ function sess = readFlightCsv(csvPath)
         'QDes', qDes, ...
         'TcpReal', tcpReal, ...
         'TcpDes', nan(3, M));
+end
+
+function safeCloseFig(h)
+    if ~isempty(h) && isgraphics(h)
+        try, delete(h); catch, end
+    end
+end
+
+function safeCloseVideoWriter(vw)
+    if ~isempty(vw)
+        try, close(vw); catch, end
+    end
+end
+
+function rgb = captureFigureRgb(figHandle)
+    try
+        fr = getframe(figHandle);
+        rgb = fr.cdata;
+        if ~isempty(rgb)
+            return;
+        end
+    catch
+    end
+    tmpPng = fullfile(tempdir, sprintf('nedtwin_frame_%d.png', randi(1e9)));
+    pngGuard = onCleanup(@() safeDeleteTmp(tmpPng)); %#ok<NASGU>
+    exportapp(figHandle, tmpPng);
+    rgb = imread(tmpPng);
+end
+
+function safeDeleteTmp(p)
+    if isfile(p)
+        try, delete(p); catch, end
+    end
+end
+
+function out = downscaleRgbBilinear(rgb, targetW)
+    [hIn, wIn, ch] = size(rgb);
+    scale = double(targetW) / double(wIn);
+    targetH = max(2, round(double(hIn) * scale));
+    ySrc = linspace(1, hIn, targetH);
+    xSrc = linspace(1, wIn, targetW);
+    y0 = floor(ySrc); y1 = min(hIn, y0 + 1); wy = (ySrc - y0)';
+    x0 = floor(xSrc); x1 = min(wIn, x0 + 1); wx = (xSrc - x0);
+    dRgb = single(rgb);
+    out = zeros(targetH, targetW, ch, 'uint8');
+    for c = 1:ch
+        plane = dRgb(:, :, c);
+        top = plane(y0, x0) .* (1 - wx) + plane(y0, x1) .* wx;
+        bot = plane(y1, x0) .* (1 - wx) + plane(y1, x1) .* wx;
+        out(:, :, c) = uint8(round(top .* (1 - wy) + bot .* wy));
+    end
+end
+
+function out = conformFrameSize(rgb, targetH, targetW)
+    [h, w, ~] = size(rgb);
+    if h == targetH && w == targetW
+        out = rgb;
+        return;
+    end
+    out = zeros(targetH, targetW, 3, 'uint8');
+    hCopy = min(h, targetH);
+    wCopy = min(w, targetW);
+    out(1:hCopy, 1:wCopy, :) = rgb(1:hCopy, 1:wCopy, :);
 end

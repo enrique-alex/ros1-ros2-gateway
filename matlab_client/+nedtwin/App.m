@@ -394,6 +394,42 @@ classdef App < handle
             exportapp(obj.Figure, outPngPath);
         end
 
+        function videoInfo = exportVideo(obj, outFilePath, varargin)
+        %EXPORTVIDEO Exporte la session ou la fenêtre NedTwin active en .mp4 ou .gif.
+            if obj.IsClosed || isempty(obj.Figure) || ~isgraphics(obj.Figure)
+                error('nedtwin:App:ClosedFigure', 'La fenêtre NedTwin est fermée.');
+            end
+            wasRunningTimer = false;
+            if strcmp(obj.Mode, 'replay') && ~isempty(obj.RenderTimer) && isvalid(obj.RenderTimer) ...
+                    && strcmp(obj.RenderTimer.Running, 'on')
+                stop(obj.RenderTimer);
+                wasRunningTimer = true;
+            end
+            timerGuard = onCleanup(@() obj.resumeTimerIfNeeded(wasRunningTimer)); %#ok<NASGU>
+            videoInfo = obj.Recorder.exportVideo(outFilePath, 'App', obj, varargin{:});
+        end
+
+        function renderDeterministicReplayFrame(obj, tSec)
+        %RENDERDETERMINISTICREPLAYFRAME Positionne et rafraîchit toute l'IHM à l'instant REPLAY tSec.
+            obj.Recorder.seek(double(tSec));
+            [qR, dqR, qD, tCur] = obj.Recorder.stepPlayback(0.0, true);
+            obj.Buffer.pushDirectSample(double(tSec), qR, dqR, qD);
+            obj.Renderer.updateRealPose(qR, true);
+            if all(isfinite(qD))
+                obj.Renderer.setCommandGhostPose(qD, true);
+            end
+            obj.updateGaugesAndCurves(qR);
+            obj.refreshBannerAndHealth();
+            if isgraphics(obj.ReplaySlider)
+                obj.ReplaySlider.Limits = [0, max(0.1, obj.Recorder.DurationSec)];
+                obj.ReplaySlider.Value = min(obj.ReplaySlider.Limits(2), max(0, tCur));
+            end
+            if isgraphics(obj.ReplayTimeLabel)
+                setTextIfChanged(obj.ReplayTimeLabel, sprintf('%05.2f / %05.2f s', tCur, obj.Recorder.DurationSec));
+            end
+            drawnow;
+        end
+
         function simHandle = getMockHandle(obj)
             if obj.HasMock, simHandle = obj.MockSim; else, simHandle = []; end
         end
@@ -686,24 +722,30 @@ classdef App < handle
                 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'HorizontalAlignment', 'right', 'FontColor', [0.68 0.78 0.90]);
 
-            % Barre Enregistreur (.mat + .csv PC Windows) et commandes REPLAY (x0.25 à x4.0)
-            flightBar = uigridlayout(leftPanel, [1, 6]);
+            % Barre Enregistreur (.mat / .csv / .mp4 / .gif PC Windows) et commandes REPLAY (x0.25 à x4.0)
+            flightBar = uigridlayout(leftPanel, [1, 7]);
             flightBar.Layout.Row = 3;
-            flightBar.ColumnWidth = {132, 92, 72, '1x', 78, 126};
+            flightBar.ColumnWidth = {118, 76, 102, 68, '1x', 72, 118};
             flightBar.Padding = [4 2 4 2];
-            flightBar.ColumnSpacing = 6;
+            flightBar.ColumnSpacing = 5;
             flightBar.BackgroundColor = [0.098, 0.118, 0.152];
 
             uibutton(flightBar, 'Text', 'Exporter .mat/.csv', ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+                'FontName', 'Segoe UI', 'FontSize', 10, ...
                 'BackgroundColor', [0.15 0.30 0.42], 'FontColor', 'w', ...
                 'Tooltip', 'Exporte le buffer circulaire en .mat et .csv sur le PC Windows (0 octet sur RPi)', ...
                 'ButtonPushedFcn', @(~, ~) obj.onQuickSaveSession());
 
             uibutton(flightBar, 'Text', 'Ouvrir...', ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+                'FontName', 'Segoe UI', 'FontSize', 10, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onLoadSessionDialog());
+
+            uibutton(flightBar, 'Text', 'Vidéo MP4/GIF', ...
+                'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'BackgroundColor', [0.16 0.25 0.35], 'FontColor', 'w', ...
+                'Tooltip', 'Exporte la session en vidéo MPEG-4 (.mp4) ou animation (.gif)', ...
+                'ButtonPushedFcn', @(~, ~) obj.onExportVideoDialog());
 
             obj.PlayPauseBtn = uibutton(flightBar, 'push', ...
                 'Text', 'Lecture', ...
@@ -1642,6 +1684,36 @@ classdef App < handle
                 return;
             end
             obj.loadReplaySession(fullfile(fDir, fName));
+        end
+
+        function onExportVideoDialog(obj)
+            matlabClientDir = fileparts(fileparts(mfilename('fullpath')));
+            recDir = fullfile(matlabClientDir, 'recordings');
+            if ~isfolder(recDir), mkdir(recDir); end
+            defaultFile = fullfile(recDir, sprintf('%s_nedtwin_demo.mp4', char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'))));
+            [fName, fDir] = uiputfile( ...
+                {'*.mp4', 'Vidéo MPEG-4 (*.mp4)'; '*.gif', 'Animation GIF (*.gif)'}, ...
+                'Exporter la session en vidéo', defaultFile);
+            if isequal(fName, 0)
+                return;
+            end
+            outPath = fullfile(fDir, fName);
+            try
+                obj.setFooterStatus('Export vidéo en cours...', [0.74 0.86 0.98]);
+                drawnow;
+                vInfo = obj.exportVideo(outPath);
+                obj.setFooterStatus(sprintf('Vidéo exportée (%d images, %.1f Ko) : %s', ...
+                    vInfo.FrameCount, vInfo.FileSizeBytes / 1024.0, vInfo.OutputPath), [0.55 0.92 0.70]);
+            catch ex
+                obj.setFooterStatus(sprintf('Échec export vidéo : %s', ex.message), [0.98 0.50 0.45]);
+            end
+        end
+
+        function resumeTimerIfNeeded(obj, shouldResume)
+            if shouldResume && ~obj.IsClosed && ~isempty(obj.RenderTimer) && isvalid(obj.RenderTimer) ...
+                    && strcmp(obj.RenderTimer.Running, 'off')
+                start(obj.RenderTimer);
+            end
         end
 
         function onReplaySliderScrubbed(obj, tSec)
