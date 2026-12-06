@@ -38,6 +38,7 @@ classdef App < handle
 
         SceneAxes
         FramesCheck
+        WorkspaceCheck
 
         RightTabs
         TabJoints
@@ -414,6 +415,15 @@ classdef App < handle
         function isEnabled = isSendButtonEnabled(obj)
             isEnabled = ~isempty(obj.SendBtn) && isgraphics(obj.SendBtn) && strcmp(obj.SendBtn.Enable, 'on');
         end
+
+        function setWorkspaceEnvelopeVisible(obj, tf)
+        %SETWORKSPACEENVELOPEVISIBLE Affiche ou masque l'enveloppe 3D précalculée (.mat hors Git).
+            visFlag = logical(tf);
+            if ~isempty(obj.WorkspaceCheck) && isgraphics(obj.WorkspaceCheck)
+                obj.WorkspaceCheck.Value = visFlag;
+            end
+            obj.onToggleWorkspaceEnvelope(visFlag);
+        end
     end
 
     methods (Access = private)
@@ -638,35 +648,42 @@ classdef App < handle
             obj.SceneAxes = uiaxes(leftPanel);
             obj.SceneAxes.Layout.Row = 1;
 
-            camBar = uigridlayout(leftPanel, [1, 6]);
+            camBar = uigridlayout(leftPanel, [1, 7]);
             camBar.Layout.Row = 2;
-            camBar.ColumnWidth = {68, 58, 58, 66, 115, '1x'};
+            camBar.ColumnWidth = {64, 52, 52, 60, 102, 108, '1x'};
             camBar.Padding = [2 2 2 2];
-            camBar.ColumnSpacing = 6;
+            camBar.ColumnSpacing = 5;
             camBar.BackgroundColor = [0.088, 0.106, 0.138];
 
             btnSlate = [0.160, 0.192, 0.242];
-            uibutton(camBar, 'Text', 'Vue ISO', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(camBar, 'Text', 'Vue ISO', 'FontName', 'Segoe UI', 'FontSize', 10, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.Renderer.setCameraPreset('iso'));
-            uibutton(camBar, 'Text', 'Face', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(camBar, 'Text', 'Face', 'FontName', 'Segoe UI', 'FontSize', 10, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.Renderer.setCameraPreset('front'));
-            uibutton(camBar, 'Text', 'Côté', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(camBar, 'Text', 'Côté', 'FontName', 'Segoe UI', 'FontSize', 10, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.Renderer.setCameraPreset('side'));
-            uibutton(camBar, 'Text', 'Dessus', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(camBar, 'Text', 'Dessus', 'FontName', 'Segoe UI', 'FontSize', 10, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.Renderer.setCameraPreset('top'));
 
             obj.FramesCheck = uicheckbox(camBar, ...
                 'Text', 'Repères XYZ', 'Value', true, ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+                'FontName', 'Segoe UI', 'FontSize', 10, ...
                 'FontColor', [0.85 0.90 0.96], ...
                 'ValueChangedFcn', @(src, ~) obj.Renderer.setShowFrames(src.Value));
 
-            uilabel(camBar, 'Text', 'Réel : STL | Consigne : Bleu | Simulation : Orange', ...
+            obj.WorkspaceCheck = uicheckbox(camBar, ...
+                'Text', 'Enveloppe 3D', 'Value', false, ...
                 'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'FontColor', [0.85 0.90 0.96], ...
+                'Tooltip', 'Affiche l''enveloppe de travail atteignable mise en cache (.mat hors Git)', ...
+                'ValueChangedFcn', @(src, ~) obj.onToggleWorkspaceEnvelope(src.Value));
+
+            uilabel(camBar, 'Text', 'Réel : STL | Consigne : Bleu | Sim. : Orange', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'HorizontalAlignment', 'right', 'FontColor', [0.68 0.78 0.90]);
 
             % Barre Enregistreur (.mat + .csv PC Windows) et commandes REPLAY (x0.25 à x4.0)
@@ -1657,6 +1674,9 @@ classdef App < handle
             obj.Buffer.setModelSpec(spec);
             obj.Planner.setModelSpec(spec);
             obj.Renderer.setModel(spec);
+            if ~isempty(obj.WorkspaceCheck) && isgraphics(obj.WorkspaceCheck) && obj.WorkspaceCheck.Value
+                obj.Renderer.setShowWorkspaceEnvelope(true);
+            end
             obj.configureJointWidgets();
             obj.configurePlannerBoundsAndPose(spec.NamedPoses.Observation);
             obj.syncDropdownValue(obj.ModelDropdown, spec.ModelKey);
@@ -1670,6 +1690,19 @@ classdef App < handle
             end
             obj.setFooterStatus(sprintf('Modèle actif : %s (%d DDL, %s)', ...
                 spec.DisplayName, spec.NumJoints, spec.UrdfPath), [0.68 0.88 0.98]);
+        end
+
+        function onToggleWorkspaceEnvelope(obj, tf)
+            visFlag = logical(tf);
+            obj.Renderer.setShowWorkspaceEnvelope(visFlag);
+            if visFlag
+                cloud = obj.ModelSpec.getOrComputeWorkspaceCloud(2200, false);
+                obj.setFooterStatus(sprintf( ...
+                    'Enveloppe de travail affichée : portée max %.0f mm (cache local hors Git).', ...
+                    cloud.ReachRadiusMaxMeters * 1000.0), [0.64 0.88 0.98]);
+            else
+                obj.setFooterStatus('Enveloppe de travail masquée.', [0.78 0.86 0.95]);
+            end
         end
 
         function onSelectCustomUrdfDialog(obj)

@@ -263,18 +263,26 @@ classdef RobotModelSpec < handle
             if ~isfolder(cacheDir)
                 mkdir(cacheDir);
             end
-            safeKey = regexprep(sprintf('%s_%d', obj.ModelKey, numSamples), '[^A-Za-z0-9_-]', '_');
+            modelIdTag = obj.ModelKey;
+            if strcmp(obj.ModelKey, 'custom') && ~isempty(obj.UrdfPath)
+                [~, uStem] = fileparts(obj.UrdfPath);
+                chkSum = mod(sum(double(char(obj.UrdfPath)) .* (1:numel(obj.UrdfPath))), 99991);
+                modelIdTag = sprintf('custom_%s_%05d', uStem, chkSum);
+            end
+            safeKey = regexprep(sprintf('%s_%d', modelIdTag, numSamples), '[^A-Za-z0-9_-]', '_');
             cacheFile = fullfile(cacheDir, sprintf('workspace_%s.mat', safeKey));
 
             if ~forceRecompute && isfile(cacheFile)
                 loaded = load(cacheFile, 'cloud');
                 if isfield(loaded, 'cloud') && isfield(loaded.cloud, 'Points')
                     cloud = loaded.cloud;
+                    cloud.FromCache = true;
+                    cloud.CacheFile = cacheFile;
                     return;
                 end
             end
 
-            % Échantillonnage déterministe Halton/pseudo-aléatoire borné aux limites sécurisées
+            % Échantillonnage déterministe borné aux limites articulaires sécurisées
             [lowRad, highRad] = obj.getSafeJointLimits(0.5);
             rngState = rng(42, 'twister');
             rngGuard = onCleanup(@() rng(rngState));
@@ -287,13 +295,9 @@ classdef RobotModelSpec < handle
             end
             clear rngGuard;
 
-            % Enveloppe convexe / frontière surfacique légère pour affichage transparent fluide
+            % Enveloppe surfacique 3D légère (avec repli anti-coplanarité pour robots plans 1-2 DDL)
             ptsT = pts';
-            try
-                hullFaces = boundary(ptsT(:, 1), ptsT(:, 2), ptsT(:, 3), 0.65);
-            catch
-                hullFaces = convhull(ptsT(:, 1), ptsT(:, 2), ptsT(:, 3));
-            end
+            hullFaces = computeSafeBoundaryFaces(ptsT);
 
             cloud = struct( ...
                 'ModelKey', obj.ModelKey, ...
@@ -301,6 +305,7 @@ classdef RobotModelSpec < handle
                 'BoundaryFaces', uint32(hullFaces), ...
                 'ReachRadiusMaxMeters', max(vecnorm(pts(1:2, :), 2, 1)), ...
                 'ZRangeMeters', [min(pts(3, :)), max(pts(3, :))], ...
+                'FromCache', false, ...
                 'CacheFile', cacheFile);
             save(cacheFile, 'cloud', '-v7');
         end
@@ -755,5 +760,34 @@ function [F, V] = makeCylinderMesh(radius, height, center)
         row = row + 1; F(row, :) = [k, nSeg + kn, nSeg + k];
         row = row + 1; F(row, :) = [iBotCenter, kn, k];
         row = row + 1; F(row, :) = [iTopCenter, nSeg + k, nSeg + kn];
+    end
+end
+
+function faces = computeSafeBoundaryFaces(ptsT)
+    faces = zeros(0, 3);
+    if size(ptsT, 1) < 4
+        return;
+    end
+    try
+        faces = boundary(ptsT(:, 1), ptsT(:, 2), ptsT(:, 3), 0.65);
+        if ~isempty(faces)
+            return;
+        end
+    catch
+    end
+    try
+        faces = convhull(ptsT(:, 1), ptsT(:, 2), ptsT(:, 3));
+        return;
+    catch
+    end
+    % Repli pour nuage coplanaire (ex. robot planaire 2 DDL) : légère épaisseur isotrope 1 mm
+    nP = size(ptsT, 1);
+    ang = (1:nP)';
+    jitter = 1e-3 * [sin(ang), cos(1.7 * ang), sin(2.3 * ang)];
+    ptsJit = ptsT + jitter;
+    try
+        faces = convhull(ptsJit(:, 1), ptsJit(:, 2), ptsJit(:, 3));
+    catch
+        faces = [1 2 3];
     end
 end
