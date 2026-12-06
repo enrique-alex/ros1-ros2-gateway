@@ -14,6 +14,7 @@ classdef App < handle
         RpiIP char = '192.168.10.2'
         LocalIP char = '192.168.10.10'
         DomainID double = 42
+        CmdTopic char = '/niryo_robot_follow_joint_trajectory_controller/command'
 
         ModelSpec                   % nedtwin.RobotModelSpec
         Buffer                      % nedtwin.StateBuffer
@@ -103,6 +104,9 @@ classdef App < handle
             p = inputParser;
             addParameter(p, 'Mode', 'mock', @(x) ischar(x) || isstring(x));
             addParameter(p, 'Model', 'ned', @(x) ischar(x) || isstring(x));
+            addParameter(p, 'UrdfPath', '', @(x) ischar(x) || isstring(x));
+            addParameter(p, 'RosJointNames', {}, @(x) iscellstr(x) || isstring(x) || isempty(x));
+            addParameter(p, 'CmdTopic', '/niryo_robot_follow_joint_trajectory_controller/command', @(x) ischar(x) || isstring(x));
             addParameter(p, 'RpiIP', '192.168.10.2', @(x) ischar(x) || isstring(x));
             addParameter(p, 'LocalIP', '192.168.10.10', @(x) ischar(x) || isstring(x));
             addParameter(p, 'DomainID', 42, @(x) isnumeric(x) && isscalar(x));
@@ -113,6 +117,9 @@ classdef App < handle
 
             initMode = lower(char(strtrim(string(p.Results.Mode))));
             initModel = lower(char(strtrim(string(p.Results.Model))));
+            initUrdfPath = char(strtrim(string(p.Results.UrdfPath)));
+            initRosJoints = p.Results.RosJointNames;
+            obj.CmdTopic = char(strtrim(string(p.Results.CmdTopic)));
             obj.RpiIP = char(string(p.Results.RpiIP));
             obj.LocalIP = char(string(p.Results.LocalIP));
             obj.DomainID = double(p.Results.DomainID);
@@ -121,7 +128,8 @@ classdef App < handle
 
             obj.BaselineMemMb = readMatlabMemoryMb();
             obj.ModelKey = initModel;
-            obj.ModelSpec = nedtwin.RobotModelSpec.load(initModel);
+            obj.ModelSpec = nedtwin.RobotModelSpec.load(initModel, ...
+                'UrdfPath', initUrdfPath, 'RosJointNames', initRosJoints);
             obj.Buffer = nedtwin.StateBuffer(obj.ModelSpec, 18000);
             obj.Health = nedtwin.GatewayHealth(initMode);
             obj.SafetyGate = nedtwin.SafetyGate(obj.ModelSpec);
@@ -208,7 +216,14 @@ classdef App < handle
                 switch modeClean
                     case 'mock'
                         setup_ros2_env('Mode', 'local', 'DomainID', obj.DomainID);
-                        obj.MockSim = mock_ned_local('RateHz', 50, 'EnableGatewayMock', true);
+                        mockJoints = {'joint_1'; 'joint_2'; 'joint_3'; 'joint_4'; 'joint_5'; 'joint_6'};
+                        mockHome = zeros(6, 1);
+                        if ~isempty(obj.ModelSpec) && ~isempty(obj.ModelSpec.RosJointNames)
+                            mockJoints = obj.ModelSpec.RosJointNames;
+                            mockHome = obj.ModelSpec.HomeConfig;
+                        end
+                        obj.MockSim = mock_ned_local('RateHz', 50, 'JointNames', mockJoints, ...
+                            'InitialPositions', mockHome, 'EnableGatewayMock', true);
                         obj.HasMock = true;
                         obj.openNonBlockingRosClient('/nedtwin_client_mock');
                         obj.setFooterStatus('Mode MOCK actif : simulateur ROS 2 local 50 Hz démarré.', [0.55 0.90 0.68]);
@@ -241,19 +256,34 @@ classdef App < handle
             if obj.IsClosed
                 return;
             end
-            obj.IsReconfiguring = true;
-            reconfGuard = onCleanup(@() obj.clearReconfiguring()); %#ok<NASGU>
             mKey = lower(char(strtrim(string(newModelKey))));
+            if strcmp(mKey, 'custom')
+                obj.onSelectCustomUrdfDialog();
+                return;
+            end
             spec = nedtwin.RobotModelSpec.load(mKey);
-            obj.ModelKey = spec.ModelKey;
-            obj.ModelSpec = spec;
-            obj.Buffer.setModelSpec(spec);
-            obj.Planner.setModelSpec(spec);
-            obj.Renderer.setModel(spec);
-            obj.configureJointWidgets();
-            obj.configurePlannerBoundsAndPose(spec.NamedPoses.Observation);
-            obj.LastRenderedSeq = uint64(0);
-            obj.setFooterStatus(sprintf('Modèle chargé : %s (%s)', spec.DisplayName, spec.UrdfPath), [0.68 0.88 0.98]);
+            obj.applyLoadedModelSpec(spec);
+        end
+
+        function loadCustomUrdf(obj, urdfPath, rosJointNames, cmdTopicOverride)
+        %LOADCUSTOMURDF Charge un fichier URDF externe quelconque avec mappage des noms d'axes ROS.
+            if obj.IsClosed
+                return;
+            end
+            if nargin < 3
+                rosJointNames = {};
+            end
+            if nargin >= 4 && ~isempty(cmdTopicOverride)
+                obj.CmdTopic = char(strtrim(string(cmdTopicOverride)));
+            end
+            spec = nedtwin.RobotModelSpec.load('custom', ...
+                'UrdfPath', urdfPath, 'RosJointNames', rosJointNames);
+            obj.applyLoadedModelSpec(spec);
+            if strcmp(obj.Mode, 'mock')
+                obj.switchMode('mock');
+            elseif obj.HasConn
+                obj.switchMode(obj.Mode);
+            end
         end
 
         function plan = prepareTargetTrajectory(obj, qGoalRad, durationSec, profileType)
@@ -394,6 +424,7 @@ classdef App < handle
         function openNonBlockingRosClient(obj, nodeName)
             obj.Conn = connect_robot( ...
                 'NodeName', nodeName, ...
+                'CmdTopic', obj.CmdTopic, ...
                 'HeartbeatHz', 5.0, ...
                 'WaitForFirstMessage', false, ...
                 'EnableServices', true, ...
@@ -564,8 +595,8 @@ classdef App < handle
                 'ValueChangedFcn', @(src, ~) obj.switchMode(lower(src.Value)));
 
             obj.ModelDropdown = uidropdown(topBar, ...
-                'Items', {'Modèle : Niryo Ned 1', 'Modèle : Niryo Ned 2'}, ...
-                'ItemsData', {'ned', 'ned2'}, ...
+                'Items', {'Modèle : Niryo Ned 1', 'Modèle : Niryo Ned 2', 'Modèle : Universal UR5e', 'Modèle : URDF externe...'}, ...
+                'ItemsData', {'ned', 'ned2', 'ur5e', 'custom'}, ...
                 'Value', obj.ModelKey, ...
                 'FontName', 'Segoe UI', 'FontSize', 11, ...
                 'BackgroundColor', [0.155, 0.185, 0.232], ...
@@ -1078,11 +1109,22 @@ classdef App < handle
             [lowRad, highRad] = obj.ModelSpec.getSafeJointLimits(0.0);
             lowDeg = rad2deg(lowRad);
             highDeg = rad2deg(highRad);
+            N = obj.ModelSpec.NumJoints;
             obj.IsUpdatingControls = true;
-            for k = 1:min(6, numel(lowDeg))
-                % Élargir légèrement l'amplitude des spinners pour permettre aussi de tester le refus hors bornes !
-                obj.TargetSliders(k).Limits = [lowDeg(k), highDeg(k)];
-                obj.TargetSpinners(k).Limits = [lowDeg(k) - 25.0, highDeg(k) + 25.0];
+            for k = 1:6
+                if k <= N
+                    obj.TargetSliders(k).Enable = 'on';
+                    obj.TargetSpinners(k).Enable = 'on';
+                    obj.TargetSliders(k).Limits = [lowDeg(k), highDeg(k)];
+                    obj.TargetSpinners(k).Limits = [lowDeg(k) - 25.0, highDeg(k) + 25.0];
+                else
+                    obj.TargetSliders(k).Limits = [-180, 180];
+                    obj.TargetSliders(k).Value = 0;
+                    obj.TargetSliders(k).Enable = 'off';
+                    obj.TargetSpinners(k).Limits = [-180, 180];
+                    obj.TargetSpinners(k).Value = 0;
+                    obj.TargetSpinners(k).Enable = 'off';
+                end
             end
             obj.IsUpdatingControls = false;
             obj.setTargetControlsRad(initPoseRad);
@@ -1116,7 +1158,13 @@ classdef App < handle
             for k = 1:6
                 qDeg(k) = double(obj.TargetSpinners(k).Value);
             end
-            qGoalRad = deg2rad(qDeg(1:obj.ModelSpec.NumJoints));
+            N = obj.ModelSpec.NumJoints;
+            if N <= 6
+                qGoalRad = deg2rad(qDeg(1:N));
+            else
+                qGoalRad = obj.ModelSpec.HomeConfig;
+                qGoalRad(1:6) = deg2rad(qDeg);
+            end
         end
 
         function onJointSliderChanged(obj, idx, valDeg)
@@ -1309,6 +1357,11 @@ classdef App < handle
 
                 obj.GaugeValueLabels(k).Text = sprintf('J%d: %+6.1f° [%+.0f°..%+.0f°]', ...
                     k, 0.0, limsDeg(k, 1), limsDeg(k, 2));
+                obj.GaugeValueLabels(k).FontColor = [0.88, 0.93, 0.98];
+            end
+            for k = (N + 1):6
+                obj.GaugeValueLabels(k).Text = sprintf('J%d: inactif (%d DDL)', k, obj.ModelSpec.NumJoints);
+                obj.GaugeValueLabels(k).FontColor = [0.46, 0.52, 0.60];
             end
 
             pax = obj.PlotAxes;
@@ -1460,6 +1513,9 @@ classdef App < handle
                     obj.DiagRowLabels(j).Text = sprintf('Axe J%d    |   %+7.2f°     |    %6.2f°     |    %6.2f°     |   %s', ...
                         j, diag.CurrentErrorDeg(j), diag.RmsErrorDeg(j), diag.MaxErrorDeg(j), tsStr);
                 end
+                for j = (N + 1):6
+                    obj.DiagRowLabels(j).Text = sprintf('Axe J%d    |   inactif      |      N/A       |      N/A       |      N/A', j);
+                end
                 obj.DiagRowLabels(7).Text = sprintf('TCP 3D    |   Trace cyan   |   %6.1f mm    |   %6.1f mm    |   Prévu: pointillé', ...
                     diag.TcpRmsErrorMm, diag.TcpMaxErrorMm);
             end
@@ -1470,6 +1526,10 @@ classdef App < handle
                 for j = 1:N
                     obj.ErrorCurveLines(j).XData = hist.TimeRelSec;
                     obj.ErrorCurveLines(j).YData = errDeg(j, :);
+                end
+                for j = (N + 1):6
+                    obj.ErrorCurveLines(j).XData = nan;
+                    obj.ErrorCurveLines(j).YData = nan;
                 end
             end
 
@@ -1586,6 +1646,46 @@ classdef App < handle
                 if nargin >= 3 && numel(colorRgb) == 3
                     obj.StatusFooterLabel.FontColor = colorRgb;
                 end
+            end
+        end
+
+        function applyLoadedModelSpec(obj, spec)
+            obj.IsReconfiguring = true;
+            reconfGuard = onCleanup(@() obj.clearReconfiguring()); %#ok<NASGU>
+            obj.ModelKey = spec.ModelKey;
+            obj.ModelSpec = spec;
+            obj.Buffer.setModelSpec(spec);
+            obj.Planner.setModelSpec(spec);
+            obj.Renderer.setModel(spec);
+            obj.configureJointWidgets();
+            obj.configurePlannerBoundsAndPose(spec.NamedPoses.Observation);
+            obj.syncDropdownValue(obj.ModelDropdown, spec.ModelKey);
+            obj.LastRenderedSeq = uint64(0);
+            for r = 1:6
+                if r <= spec.NumJoints
+                    obj.DiagRowLabels(r).Text = sprintf('Axe J%d    |      N/A       |      N/A       |      N/A       |      N/A', r);
+                else
+                    obj.DiagRowLabels(r).Text = sprintf('Axe J%d    |   inactif      |      N/A       |      N/A       |      N/A', r);
+                end
+            end
+            obj.setFooterStatus(sprintf('Modèle actif : %s (%d DDL, %s)', ...
+                spec.DisplayName, spec.NumJoints, spec.UrdfPath), [0.68 0.88 0.98]);
+        end
+
+        function onSelectCustomUrdfDialog(obj)
+            matlabClientDir = fileparts(fileparts(mfilename('fullpath')));
+            urdfDir = fullfile(matlabClientDir, 'urdf');
+            [fName, fDir] = uigetfile({'*.urdf;*.xml', 'Fichiers URDF (*.urdf, *.xml)'}, ...
+                'Sélectionner un fichier URDF robotique', urdfDir);
+            if isequal(fName, 0)
+                obj.syncDropdownValue(obj.ModelDropdown, obj.ModelKey);
+                return;
+            end
+            try
+                obj.loadCustomUrdf(fullfile(fDir, fName), {});
+            catch ex
+                obj.syncDropdownValue(obj.ModelDropdown, obj.ModelKey);
+                obj.setFooterStatus(sprintf('Échec chargement URDF : %s', ex.message), [0.98 0.45 0.45]);
             end
         end
 

@@ -16,6 +16,7 @@ function summary = monitor_joint_states(varargin)
     addParameter(p, 'TimeoutSec', 2.0, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0);
     addParameter(p, 'Headless', false, @(x) islogical(x) || isnumeric(x));
     addParameter(p, 'Model', 'ned', @(x) ischar(x) || isstring(x));
+    addParameter(p, 'UrdfPath', '', @(x) ischar(x) || isstring(x));
     addParameter(p, 'JointNames', {'joint_1'; 'joint_2'; 'joint_3'; 'joint_4'; 'joint_5'; 'joint_6'}, ...
         @(x) iscellstr(x) || isstring(x));
     addParameter(p, 'MaxGuiFps', 25.0, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0);
@@ -26,6 +27,7 @@ function summary = monitor_joint_states(varargin)
     timeoutSec = double(p.Results.TimeoutSec);
     headless = logical(p.Results.Headless);
     modelKey = lower(char(strtrim(string(p.Results.Model))));
+    customUrdfPath = char(strtrim(string(p.Results.UrdfPath)));
     expectedJoints = cellstr(string(p.Results.JointNames(:)));
     minDrawPeriod = 1.0 / double(p.Results.MaxGuiFps);
 
@@ -44,13 +46,14 @@ function summary = monitor_joint_states(varargin)
     end
 
     useRst = (exist('importrobot', 'file') == 2 || exist('importrobot', 'file') == 6) ...
-        && numel(expectedJoints) == 6 && ismember(modelKey, {'ned', 'ned2'});
+        && ((numel(expectedJoints) == 6 && ismember(modelKey, {'ned', 'ned2', 'ur5e'})) ...
+            || (strcmp(modelKey, 'custom') && ~isempty(customUrdfPath)));
 
     spec = [];
     urdfPath = fullfile(matlabClientDir, 'urdf', 'niryo_ned.urdf');
     if useRst
         try
-            spec = nedtwin.RobotModelSpec.load(modelKey, 'RosJointNames', expectedJoints);
+            spec = nedtwin.RobotModelSpec.load(modelKey, 'UrdfPath', customUrdfPath, 'RosJointNames', expectedJoints);
             urdfPath = spec.UrdfPath;
         catch
             useRst = false;
@@ -157,7 +160,11 @@ function summary = monitor_joint_states(varargin)
         lastQ = q6;
 
         if useRst && ~isempty(spec)
-            [~, lastTcp] = spec.forwardKinematics(q6);
+            qModel = q(1:min(spec.NumJoints, numel(q)));
+            if numel(qModel) < spec.NumJoints
+                qModel(end+1:spec.NumJoints, 1) = 0;
+            end
+            [~, lastTcp] = spec.forwardKinematics(qModel);
             pts = [];
         else
             pts = computeNedForwardKinematics(q6);
@@ -170,7 +177,7 @@ function summary = monitor_joint_states(varargin)
                 addpoints(hLines(j), tRel, qDeg(j));
             end
             if useRst && ~isempty(renderer)
-                renderer.updateRealPose(q6, false);
+                renderer.updateRealPose(qModel, false);
             else
                 set(hArm, 'XData', pts(1, :), 'YData', pts(2, :), 'ZData', pts(3, :));
             end

@@ -25,6 +25,9 @@ function sim = mock_ned_local(varargin)
     p = inputParser;
     addParameter(p, 'RateHz', 50, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0 && x <= 200);
     addParameter(p, 'NodeName', '/mock_niryo_ned_local', @(x) ischar(x) || isstring(x));
+    addParameter(p, 'JointNames', {'joint_1'; 'joint_2'; 'joint_3'; 'joint_4'; 'joint_5'; 'joint_6'}, ...
+        @(x) (iscellstr(x) || isstring(x)) && ~isempty(x));
+    addParameter(p, 'InitialPositions', [], @(x) isempty(x) || (isnumeric(x) && isreal(x) && all(isfinite(x(:)))));
     addParameter(p, 'IdleWave', true, @(x) islogical(x) || isnumeric(x));
     addParameter(p, 'EnableGatewayMock', true, @(x) islogical(x) || isnumeric(x));
     addParameter(p, 'ServoTauSec', 0.030, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x >= 0 && x <= 0.5);
@@ -32,6 +35,9 @@ function sim = mock_ned_local(varargin)
 
     rateHz = double(p.Results.RateHz);
     nodeName = char(p.Results.NodeName);
+    jointNames = cellstr(string(p.Results.JointNames(:)));
+    nJoints = numel(jointNames);
+    initPosArg = p.Results.InitialPositions;
     idleWaveInit = logical(p.Results.IdleWave);
     enableGwMock = logical(p.Results.EnableGatewayMock);
     servoTauSec = double(p.Results.ServoTauSec);
@@ -42,7 +48,6 @@ function sim = mock_ned_local(varargin)
         delete(staleTimers);
     end
 
-    jointNames = {'joint_1'; 'joint_2'; 'joint_3'; 'joint_4'; 'joint_5'; 'joint_6'};
     node = [];
     jointPub = [];
     tfPub = [];
@@ -59,17 +64,24 @@ function sim = mock_ned_local(varargin)
     srvLearning = [];
     pubTimer = [];
 
+    qBase = zeros(nJoints, 1);
+    if ~isempty(initPosArg)
+        nCopyInit = min(nJoints, numel(initPosArg));
+        qBase(1:nCopyInit) = double(initPosArg(1:nCopyInit));
+    end
+
     state = struct();
     state.t0 = tic;
     state.lastTickSec = 0.0;
-    state.q = zeros(6, 1);
-    state.dq = zeros(6, 1);
-    state.qRef = zeros(6, 1);
+    state.qHome = qBase;
+    state.q = qBase;
+    state.dq = zeros(nJoints, 1);
+    state.qRef = qBase;
     state.idleWave = idleWaveInit;
     state.hasTarget = false;
     state.isMultiPoint = false;
-    state.qStart = zeros(6, 1);
-    state.qTarget = zeros(6, 1);
+    state.qStart = qBase;
+    state.qTarget = qBase;
     state.trajTimes = [];
     state.trajPositions = [];
     state.moveStart = 0.0;
@@ -132,7 +144,7 @@ function sim = mock_ned_local(varargin)
 
         jsMsg = ros2message('sensor_msgs/JointState');
         jsMsg.name = jointNames;
-        jsMsg.effort = zeros(6, 1);
+        jsMsg.effort = zeros(nJoints, 1);
 
         dynTfMsg = ros2message('tf2_msgs/TFMessage');
         dynTs = ros2message('geometry_msgs/TransformStamped');
@@ -219,7 +231,7 @@ function sim = mock_ned_local(varargin)
         state.hasTarget = false;
         state.isMultiPoint = false;
         state.idleWave = false;
-        state.dq = zeros(6, 1);
+        state.dq = zeros(nJoints, 1);
         state.qRef = state.q;
         state.robotStatusCode = 6;
         state.robotMessage = 'Emergency stop executed (/gateway/ned/stop)';
@@ -247,7 +259,7 @@ function sim = mock_ned_local(varargin)
         if state.learningMode
             state.hasTarget = false;
             state.idleWave = false;
-            state.dq = zeros(6, 1);
+            state.dq = zeros(nJoints, 1);
             state.robotStatusCode = 5; % LEARNING_MODE
             state.robotMessage = 'Motor torque released (Learning Mode ON)';
         else
@@ -296,7 +308,7 @@ function sim = mock_ned_local(varargin)
                 state.moveDuration, num2str(target', '%.2f '));
         else
             tVec = zeros(1, nPts + 1);
-            qMat = zeros(6, nPts + 1);
+            qMat = zeros(nJoints, nPts + 1);
             tVec(1) = 0.0;
             qMat(:, 1) = state.q;
             prevT = 0.0;
@@ -332,7 +344,7 @@ function sim = mock_ned_local(varargin)
                     target(idx) = double(rawPositions(k));
                 end
             end
-        elseif numel(rawPositions) == 6
+        elseif numel(rawPositions) == nJoints
             target = double(rawPositions(:));
         end
     end
@@ -370,7 +382,7 @@ function sim = mock_ned_local(varargin)
             else
                 if elapsed >= state.moveDuration
                     qDesNow = state.trajPositions(:, end);
-                    dqDesNow = zeros(6, 1);
+                    dqDesNow = zeros(nJoints, 1);
                     state.robotStatusCode = 6;
                     state.robotMessage = 'Trajectory completed (Standby)';
                 else
@@ -391,14 +403,19 @@ function sim = mock_ned_local(varargin)
             end
             state.qRef = qDesNow;
         elseif state.idleWave && ~state.learningMode
-            phases = (0:5)' * 0.45;
-            amp = [0.35; 0.20; 0.25; 0.30; 0.20; 0.40];
+            phases = (0:(nJoints - 1))' * 0.45;
+            baseAmp = [0.35; 0.20; 0.25; 0.30; 0.20; 0.40];
+            if nJoints <= numel(baseAmp)
+                amp = baseAmp(1:nJoints);
+            else
+                amp = 0.25 * ones(nJoints, 1);
+            end
             omega = 0.7;
-            state.q = amp .* sin(omega * nowSec + phases);
+            state.q = state.qHome + amp .* sin(omega * nowSec + phases);
             state.dq = amp .* omega .* cos(omega * nowSec + phases);
             state.qRef = state.q;
         else
-            state.dq = zeros(6, 1);
+            state.dq = zeros(nJoints, 1);
         end
 
         state.tickCount = state.tickCount + 1;

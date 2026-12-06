@@ -71,7 +71,7 @@ classdef SafetyGate < handle
             % Exclure les corps fixes/embases solidaires de la table (évite faux contact Z=0)
             allNames = [modelSpec.BodyNames(:); {modelSpec.Tree.BaseName}];
             tableMask = true(B + 1, 1);
-            fixedBaseKeywords = {'world', 'base', 'base_link', 'base_link_inertia', 'shoulder_link', 'led_ring_link'};
+            fixedBaseKeywords = {'world', 'base', 'base_link', 'base_link_inertia', 'shoulder_link', 'turret_link', 'led_ring_link'};
             for idx = 1:(B + 1)
                 if any(strcmpi(allNames{idx}, fixedBaseKeywords))
                     tableMask(idx) = false;
@@ -348,7 +348,12 @@ classdef SafetyGate < handle
                 col = keyIdx(ii);
                 qk = qMat(:, col);
                 J = geometricJacobian(spec.Tree, qk, spec.EndEffectorName);
-                manip = sqrt(max(0.0, real(det(J * J'))));
+                if size(J, 2) >= 6
+                    manip = sqrt(max(0.0, real(det(J * J'))));
+                else
+                    % Robot sous-actionné (N < 6 DDL) : manipulabilité intrinsèque dans l'espace des colonnes de J
+                    manip = sqrt(max(0.0, real(det(J' * J))));
+                end
                 if manip < minManip
                     minManip = manip;
                     worstTime = tVec(col);

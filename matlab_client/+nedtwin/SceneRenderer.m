@@ -240,6 +240,11 @@ classdef SceneRenderer < handle
             if strcmp(spec.ModelKey, 'ur5e')
                 reachLim = 0.95;
                 zMax = 1.05;
+            elseif strcmp(spec.ModelKey, 'custom')
+                [~, tcp0] = spec.forwardKinematics(spec.HomeConfig);
+                estSpan = max([norm(tcp0(1:2)) + 0.25, tcp0(3) + 0.15, 0.55]);
+                reachLim = min(2.0, max(0.50, round(estSpan * 1.15, 2)));
+                zMax = min(2.2, max(0.65, round((max(tcp0(3), 0.45) + 0.22), 2)));
             end
             ax.XLim = [-reachLim, reachLim];
             ax.YLim = [-reachLim, reachLim];

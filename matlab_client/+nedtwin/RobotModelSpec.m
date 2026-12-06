@@ -142,7 +142,7 @@ classdef RobotModelSpec < handle
                     obj.DisplayName = sprintf('URDF Générique (%s)', fName);
                     obj.Tree = importrobot(customUrdfPath, 'DataFormat', 'column');
                     obj.UsesStlMeshes = contains(fileread(customUrdfPath), '<mesh', 'IgnoreCase', true);
-                    obj.ManipulabilityMin = 0.00030;
+                    obj.ManipulabilityMin = 0.00010;
 
                 otherwise
                     error('nedtwin:RobotModelSpec:UnknownModel', ...
@@ -626,14 +626,26 @@ classdef RobotModelSpec < handle
                 poses.PickGauche = [0.65; -0.50; 0.35; 0.0; -0.65; 0.30];
             elseif strcmp(obj.ModelKey, 'ur5e') && N == 6
                 poses.Repos = [0; -1.57; 1.57; -1.57; -1.57; 0];
-                poses.Observation = [0.3; -1.2; 1.1; -1.4; -1.57; 0.2];
-                poses.PickGauche = [0.8; -1.0; 1.2; -1.7; -1.57; 0.0];
+                poses.Observation = [0.35; -1.25; 1.15; -1.45; -1.57; 0.25];
+                poses.PickGauche = [0.80; -1.05; 1.20; -1.70; -1.57; 0.0];
+                obj.HomeConfig = poses.Repos;
             else
                 [lo, hi] = obj.getSafeJointLimits(5.0);
                 mid = 0.5 * (lo + hi);
-                poses.Repos = mid;
-                poses.Observation = mid + 0.15 * (hi - lo);
-                poses.PickGauche = mid - 0.15 * (hi - lo);
+                span = hi - lo;
+                altSigns = (-1) .^ ((1:N)');
+                poses.Repos = mid + 0.12 * altSigns .* span;
+                poses.Observation = mid + 0.20 * altSigns .* span;
+                poses.PickGauche = mid - 0.18 * altSigns .* span;
+                J0 = geometricJacobian(obj.Tree, obj.HomeConfig, obj.EndEffectorName);
+                if size(J0, 2) >= 6
+                    m0 = sqrt(max(0.0, real(det(J0 * J0'))));
+                else
+                    m0 = sqrt(max(0.0, real(det(J0' * J0))));
+                end
+                if m0 < 2.0 * obj.ManipulabilityMin
+                    obj.HomeConfig = poses.Repos;
+                end
             end
             obj.NamedPoses = poses;
         end
