@@ -1,5 +1,5 @@
 function app = launch(varargin)
-%LAUNCH Lance le jumeau numérique industriel « NedTwin » (ROS 1 <-> ROS 2).
+%LAUNCH Lance le jumeau numérique industriel NedTwin (ROS 1 / ROS 2).
 %
 %   app = nedtwin.launch()
 %   app = nedtwin.launch('Mode', 'mock', 'Model', 'ned')

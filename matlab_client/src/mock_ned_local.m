@@ -11,7 +11,7 @@ function sim = mock_ned_local(varargin)
 %     - /tf                      (tf2_msgs/TFMessage, Reliable/Volatile)
 %     - /gateway/watchdog_state  (std_msgs/String JSON, Reliable/TransientLocal, 4 Hz)
 %     - /gateway/heartbeat       (std_msgs/Header, BestEffort, 4 Hz)
-%     - /gateway/heartbeat_echo  (std_msgs/Header, BestEffort — écho monotone RTT)
+%     - /gateway/heartbeat_echo  (std_msgs/Header, BestEffort, écho monotone RTT)
 %     - /gateway/ned/status_json (std_msgs/String JSON, Reliable/TransientLocal, 1 Hz)
 %   Souscrit à :
 %     - /niryo_robot_follow_joint_trajectory_controller/command (trajectory_msgs/JointTrajectory)

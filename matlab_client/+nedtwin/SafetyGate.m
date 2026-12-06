@@ -97,7 +97,7 @@ classdef SafetyGate < handle
 
             checks = repmat(struct('Id', '', 'Label', '', 'Passed', false, 'DetailFr', ''), 5, 1);
 
-            % --- Contrôle 1 : Validité numérique & Limites articulaires URDF ---
+            % [1] Validité numérique et limites articulaires URDF
             [c1Pass, c1Txt, qMat] = obj.checkJointLimits(qWaypoints, N);
             checks(1) = struct('Id', 'limits', 'Label', 'Limites articulaires URDF', ...
                 'Passed', c1Pass, 'DetailFr', c1Txt);
@@ -113,7 +113,7 @@ classdef SafetyGate < handle
                 return;
             end
 
-            % --- Contrôle 2 : Vitesse articulaire maximale ---
+            % [2] Vitesse articulaire maximale
             [c2Pass, c2Txt] = obj.checkVelocities(qMat, qdWaypoints, tVecSec, qCurrent);
             checks(2) = struct('Id', 'velocity', 'Label', 'Vitesse articulaire max', ...
                 'Passed', c2Pass, 'DetailFr', c2Txt);
@@ -126,14 +126,14 @@ classdef SafetyGate < handle
                 keyIdx = unique([1, round(linspace(2, M - 1, obj.MaxCollisionKeyframes - 2)), M]);
             end
 
-            % --- Contrôles 3 & 4 : Auto-collision SRDF & Collision plan de table ---
+            % [3 & 4] Auto-collision SRDF et collision plan de table
             [c3Pass, c3Txt, c4Pass, c4Txt] = obj.checkCollisionsAndTable(qMat, tVecSec, keyIdx);
             checks(3) = struct('Id', 'self_collision', 'Label', 'Auto-collision 3D (SRDF)', ...
                 'Passed', c3Pass, 'DetailFr', c3Txt);
             checks(4) = struct('Id', 'table_collision', 'Label', 'Garde au sol / Table (Z)', ...
                 'Passed', c4Pass, 'DetailFr', c4Txt);
 
-            % --- Contrôle 5 : Proximité de singularité (Yoshikawa) ---
+            % [5] Proximité de singularité (Yoshikawa)
             [c5Pass, c5Txt, minManip] = obj.checkSingularity(qMat, tVecSec, keyIdx);
             checks(5) = struct('Id', 'singularity', 'Label', 'Proximité singularité (J)', ...
                 'Passed', c5Pass, 'DetailFr', c5Txt);
@@ -357,13 +357,13 @@ classdef SafetyGate < handle
 
             if minManip < obj.ManipulabilityMin
                 ok = false;
-                detailFr = sprintf('Refus : proximité de singularité à t = %.2f s (Yoshikawa μ = %.5f < %.5f).', ...
+                detailFr = sprintf('Refus : proximité de singularité à t = %.2f s (Yoshikawa mu = %.5f < %.5f).', ...
                     worstTime, minManip, obj.ManipulabilityMin);
                 return;
             end
 
             ok = true;
-            detailFr = sprintf('OK : éloigné des singularités (μ_min = %.4f >= %.4f).', ...
+            detailFr = sprintf('OK : éloigné des singularités (mu_min = %.4f >= %.4f).', ...
                 minManip, obj.ManipulabilityMin);
         end
     end
@@ -395,10 +395,10 @@ function verdict = assembleVerdict(checks, evalMs)
     passedFlags = [checks.Passed];
     allGreen = all(passedFlags);
     if allGreen
-        summaryFr = sprintf('AUTORISÉ (5/5 contrôles verts en %.1f ms) — Prêt à envoyer.', evalMs);
+        summaryFr = sprintf('AUTORISÉ (5/5 contrôles valides en %.1f ms) : prêt à exécuter.', evalMs);
     else
         firstFail = find(~passedFlags, 1, 'first');
-        summaryFr = sprintf('ENVOI VERROUILLÉ (%d/5 verts) — %s', sum(passedFlags), checks(firstFail).DetailFr);
+        summaryFr = sprintf('EXÉCUTION VERROUILLÉE (%d/5 valides) : %s', sum(passedFlags), checks(firstFail).DetailFr);
     end
     verdict = struct( ...
         'IsAllowed', allGreen, ...

@@ -276,7 +276,7 @@ classdef SceneRenderer < handle
             obj.TargetIkTriadTf = hgtransform('Parent', ax, 'Visible', 'off', 'HitTest', 'off', 'PickableParts', 'none');
             buildTriadGraphics(obj.TargetIkTriadTf, 0.085, 2.6, 'on');
 
-            title(ax, sprintf('%s — Réel (STL) · Consigne (Bleu) · Prévisualisation (Orange)', ...
+            title(ax, sprintf('%s  |  Réel (STL)  -  Consigne (Bleu)  -  Simulation (Orange)', ...
                 spec.DisplayName), 'Color', [0.88, 0.92, 0.97], 'FontSize', 11, 'FontWeight', 'bold');
 
             obj.updateRealPose(spec.HomeConfig, true);

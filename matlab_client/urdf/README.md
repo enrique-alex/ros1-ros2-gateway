@@ -6,7 +6,7 @@ Cloné en lecture seule dans `C:\Projets\_refs\ned_ros` :
 - **Ned 1 :** `niryo_robot_description/urdf/ned/niryo_ned.urdf.xacro` + `niryo_ned_param.urdf.xacro`
 - **Ned 2 :** `niryo_robot_description/urdf/ned2/niryo_ned2.urdf.xacro` + `niryo_ned2_param.urdf.xacro`
 - **Meshes STL :** `niryo_robot_description/meshes/ned/stl/` (0,13 Mo) et `meshes/ned2/stl/` (1,98 Mo).
-- **Meshes Collada (`.dae`) :** **37,53 Mo** sur Ned 1 — volontairement **exclus de Git** (`.gitignore`).
+- **Meshes Collada (`.dae`) :** **37,53 Mo** sur Ned 1, volontairement **exclus de Git** (`.gitignore`).
 
 ## Fichiers dans ce dossier
 

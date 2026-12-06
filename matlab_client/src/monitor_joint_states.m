@@ -61,7 +61,7 @@ function summary = monitor_joint_states(varargin)
     renderer = [];
     nPlot = min(6, numel(expectedJoints));
     if ~headless
-        uif = uifigure('Name', 'ros1-ros2-gateway — Supervision Temps Réel (Façade NedTwin)', ...
+        uif = uifigure('Name', 'ros1-ros2-gateway | Supervision Temps Réel (Façade NedTwin)', ...
             'Color', [0.06 0.08 0.11], 'Position', [100 100 1160 540]);
         gridLay = uigridlayout(uif, [1, 2], 'ColumnWidth', {'1.15x', '1x'}, ...
             'BackgroundColor', [0.06 0.08 0.11], 'Padding', [8 8 8 8]);
@@ -96,7 +96,7 @@ function summary = monitor_joint_states(varargin)
             axis(ax3d, [-0.55 0.55 -0.55 0.55 0 0.65]);
             view(ax3d, 135, 25);
             xlabel(ax3d, 'X (m)'); ylabel(ax3d, 'Y (m)'); zlabel(ax3d, 'Z (m)');
-            title(ax3d, 'Jumeau 3D Cinématique (Pur MATLAB — Générique)', 'Color', 'w');
+            title(ax3d, 'Jumeau 3D Cinématique (Pur MATLAB, Générique)', 'Color', 'w');
         end
         drawnow;
     end
