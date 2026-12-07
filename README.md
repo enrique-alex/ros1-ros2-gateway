@@ -1,96 +1,201 @@
+<div align="center">
+
 # ros1-ros2-gateway
 
-Passerelle embarquée générique **ROS 1 ↔ ROS 2** sur **Raspberry Pi 4 (ARM64, microSD 16 Go)** permettant de superviser et piloter depuis **MATLAB R2026b (ROS 2 Jazzy natif)** un bras **Niryo Ned (ROS 1)** ainsi que tout autre robot ROS 1 standard.
+**Embedded ROS 1 / ROS 2 Jazzy gateway for Raspberry Pi 4 (ARM64) with a real-time MATLAB R2026b digital twin (`NedTwin`).**
 
-Projet intégrateur — **Polytech Lille, 4e année**.
+Supervise and command ROS 1 robots (including Niryo Ned / Ned 2 and generic manipulators) from MATLAB on Windows with zero `ros2genmsg`, deterministic Fast DDS Unicast networking, and pre-send safety verification.
+
+[![Build Multi-Arch Bridge Images](https://github.com/enrique-alex/ros1-ros2-gateway/actions/workflows/build-rpi-arm64.yml/badge.svg)](https://github.com/enrique-alex/ros1-ros2-gateway/actions/workflows/build-rpi-arm64.yml)
+![ROS 2 Jazzy](https://img.shields.io/badge/ROS%202-Jazzy%20(Fast%20DDS%202.14.5)-22314E)
+![MATLAB R2026b](https://img.shields.io/badge/MATLAB-R2026b-0076A8)
+![Platform ARM64](https://img.shields.io/badge/Target-Raspberry%20Pi%204%20ARM64%20(16%20GB%20SD)-C51A4A)
+![Status WIP](https://img.shields.io/badge/Status-Work%20in%20Progress-D97706)
+
+</div>
+
+> **Project status (Active Development / Work in Progress):** The embedded Docker stack (`arm64` and `amd64`), CI image pipeline, robot-agnostic simulation stack, and the `NedTwin` MATLAB digital twin (`MOCK` and `REPLAY` modes, 26 automated `matlab.unittest` cases) are implemented and verified locally. End-to-end validation on physical Raspberry Pi 4 and Niryo Ned 1 hardware is currently pending lab commissioning.
 
 ---
 
-## Architecture 3 nœuds
+## Visual Overview (`NedTwin` Digital Twin)
+
+<div align="center">
+  <img src="docs/img/nedtwin_demo.gif" alt="NedTwin real-time digital twin demonstration" width="840" />
+</div>
+
+`NedTwin` hot-switches at runtime between three operating modes without restarting MATLAB:
+
+| Mode | Purpose | Screenshot |
+| --- | --- | --- |
+| **`MOCK` (Local Simulator)** | Full local development without hardware: 44 Hz ROS 2 simulator (`mock_ned_local.m`), 3 superposed STL robots (real opaque, blue command ghost, animated orange preview), cached 3D workspace envelope, and `SafetyGate` validation. | ![NedTwin MOCK mode](docs/img/nedtwin_mode_mock.png) |
+| **`LIVE` (RPi 4 Gateway)** | Real-time supervision and control over Fast DDS Unicast (`192.168.10.x/24`), 4-stage gateway synoptic, tracking diagnostics (RMS, peak error, 1 deg settling time, DDS period histogram), and automatic failsafe detection when the link drops. | ![NedTwin LIVE degraded mode](docs/img/nedtwin_mode_live.png) |
+| **`REPLAY` (Offline Playback)** | Zero-DDS deterministic replay (`x0.25` to `x4.0`) of sessions recorded on the Windows host (`.mat` and `.csv`), 6 joint-limit gauges, sliding plots, and `.mp4`/`.gif` video export. | ![NedTwin REPLAY mode](docs/img/nedtwin_mode_replay.png) |
+
+---
+
+## Problem Solved and Core Design
+
+Integrating legacy **ROS 1** robotic manipulators with modern **MATLAB R2026b (native ROS 2 Jazzy)** workstations typically hits four recurring bottlenecks: wire-protocol mismatches between ROS 2 distributions, unreliable multicast discovery on multi-NIC Windows hosts with corporate firewalls, brittle C++ custom message compilation (`ros2genmsg`) on Windows, and rapid wear or saturation of 16 GB Raspberry Pi microSD cards.
+
+This repository addresses each constraint explicitly:
+
+- **Strict ROS 2 Jazzy parity:** The gateway container builds ROS 2 Jazzy (`rmw_fastrtps_cpp`, Fast DDS 2.14.x) paired with ROS One (ROS 1 Noetic wire-compatible) on Ubuntu 24.04 ARM64, matching MATLAB R2026b natively.
+- **Two-layer decoupled architecture (zero `ros2genmsg`):**
+  - **Layer 1 (100% robot-agnostic):** C++ `ros1_bridge` (`parameter_bridge` with YAML whitelist in [`rpi_bridge/config/bridge_topics.yaml`](rpi_bridge/config/bridge_topics.yaml)) bridging standard interfaces (`sensor_msgs/JointState`, `tf2_msgs/TFMessage`, `trajectory_msgs/JointTrajectory`, `std_srvs/*`) plus a network watchdog (`network_watchdog.py`).
+  - **Layer 2 (optional Niryo Ned facade, enabled via Docker profile `ned`):** Lightweight Python facade translating proprietary Niryo ROS 1 services and status messages into standard ROS 2 interfaces (`std_srvs/Trigger`, `std_srvs/SetBool`, JSON `std_msgs/String`). No custom ROS 2 message generation or C++ MEX compiler is required on Windows.
+- **Deterministic Windows networking:** Fast DDS Unicast XML profiles ([`matlab_client/config/fastdds_windows.xml`](matlab_client/config/fastdds_windows.xml) and [`rpi_bridge/config/fastdds_rpi.xml`](rpi_bridge/config/fastdds_rpi.xml)) using `interfaceWhiteList` and `initialPeersList` to bypass WSL/VirtualBox virtual adapters and multicast drops.
+- **16 GB microSD discipline for Raspberry Pi 4:** Headless Ubuntu Server 24.04 ARM64, zero on-device `colcon` builds (multi-stage images built natively on GitHub Actions `ubuntu-24.04-arm`), compressed RAM swap (`zram`, zero SD swapfile), capped Docker (`10m x 3`) and `journald` (`50M`) logs, and all session recordings stored exclusively on the Windows host.
+- **Programmatic MATLAB digital twin (`NedTwin`):** 100% versionable `.m` codebase ([`matlab_client/+nedtwin/`](matlab_client/+nedtwin/), zero binary `.mlapp`), callback-driven circular buffer (zero blocking `receive()` in the UI), live-tunable 5-check pre-send **`SafetyGate`** (URDF limits, peak velocity, SRDF-filtered 3D self-collision, table-plane clearance, Yoshikawa manipulability), waypoint teaching via Learning Mode, and multi-robot support (`Niryo Ned 1`, `Niryo Ned 2`, `Universal UR5e`, or external URDFs).
+
+### Three-Node Architecture
 
 ```text
-+-----------------------------------+        Ethernet dédié (192.168.10.x/24)        +-----------------------------------------+        Ethernet / LAN robot (ROS 1)        +------------------------------------+
-|  Poste Windows (PC Supervision)   | <============================================> |  Raspberry Pi 4 (Passerelle ARM64)      | <========================================> |  Robot ROS 1 (Niryo Ned / Générique)|
-|  MATLAB R2026b + ROS Toolbox      |   ROS 2 Jazzy · Fast DDS 2.14.5 (UDPv4 Unicast)|  Ubuntu Server 24.04 ARM64 (headless)   |   ROS 1 XMLRPC / TCPROS (ROS_MASTER_URI)   |  roscore + ros_control             |
-|  RMW : rmw_fastrtps_cpp           |   FASTRTPS_DEFAULT_PROFILES_FILE               |  Docker (--net=host, /dev/shm)          |   /etc/hosts (résolution hostname robot)   |  /joint_states (50 Hz), /tf        |
-|  Zéro ros2genmsg (interfaces std) |   ROS_DOMAIN_ID=42                             |  - Couche 1 : ros1_bridge (générique)   |                                            |  JointTrajectoryController         |
-+-----------------------------------+                                                |  - Couche 2 : façade Ned (optionnelle)  |                                            +------------------------------------+
-                                                                                     |  - Watchdog réseau & fail-safe          |
-                                                                                     +-----------------------------------------+
++-----------------------------------+       Dedicated Ethernet (192.168.10.x/24)       +-----------------------------------------+        Ethernet / Robot LAN (ROS 1)         +------------------------------------+
+|  Windows Workstation              | <==============================================> |  Raspberry Pi 4 (ARM64 Gateway)         | <=========================================> |  ROS 1 Robot (Niryo Ned / Generic) |
+|  MATLAB R2026b + ROS Toolbox      |   ROS 2 Jazzy / Fast DDS 2.14.5 (UDPv4 Unicast)  |  Ubuntu Server 24.04 ARM64 (headless)   |   ROS 1 XMLRPC / TCPROS (ROS_MASTER_URI)    |  roscore + ros_control             |
+|  NedTwin UI + SafetyGate          |   FASTRTPS_DEFAULT_PROFILES_FILE                 |  Docker (--net=host, /dev/shm)          |   /etc/hosts hostname resolution            |  /joint_states (50 Hz), /tf        |
+|  Zero ros2genmsg (std interfaces) |   ROS_DOMAIN_ID=42                               |  - Layer 1: ros1_bridge (generic)       |                                             |  JointTrajectoryController         |
++-----------------------------------+                                                  |  - Layer 2: Niryo facade (optional)     |                                             +------------------------------------+
+                                                                                       |  - Network watchdog & failsafe          |
+                                                                                       +-----------------------------------------+
 ```
 
-## Principes techniques verrouillés
-
-1. **Parité de distribution ROS 2 (critique) :** MATLAB R2026b embarque **ROS 2 Jazzy** (`Fast-DDS 2.14.5`, `rmw_fastrtps_cpp`). Le conteneur passerelle sur RPi 4 cible **ROS 2 Jazzy + ROS One (compatible protocole ROS 1 Noetic)** sur Ubuntu 24.04 ARM64 afin d'éliminer tout risque d'incompatibilité filaire inter-distributions (Humble ↔ Jazzy).
-2. **Architecture découplée en 2 couches :**
-   - **Couche 1 (100 % générique) :** `ros1_bridge` C++ (`parameter_bridge`, liste blanche YAML chargée sur le Parameter Server ROS 1 via `rosparam load`) pour les topics/services standards (`sensor_msgs/JointState`, `tf2_msgs/TFMessage`, `trajectory_msgs/JointTrajectory`, `std_srvs/*`).
-   - **Couche 2 (optionnelle, spécifique Niryo Ned) :** façade Python légère traduisant les services/états propriétaires Niryo (`calibrate_motors`, `learning_mode`, `RobotStatus`) vers des interfaces ROS 2 standards (`std_srvs/Trigger`, `std_srvs/SetBool`, `std_msgs/String` JSON) — **aucune dépendance à `ros2genmsg` sous Windows**.
-3. **Discipline stricte carte microSD 16 Go (RPi 4) :**
-   - OS **Ubuntu Server 24.04 LTS 64-bit headless** (sans bureau graphique).
-   - **Zéro compilation `colcon` sur la Pi** : image multi-stage ARM64 construite via GitHub Actions (`ubuntu-24.04-arm`) ou `docker buildx` sur poste de développement.
-   - Rotation stricte des logs Docker (`json-file`, `max-size: 10m`, `max-file: 3`), `journald` plafonné à 50 Mo, `zram` en RAM (zéro swapfile sur microSD), aucun `rosbag` stocké sur la SD.
-4. **Réseau déterministe sous Windows :** profil XML Fast DDS Unicast (`FASTRTPS_DEFAULT_PROFILES_FILE`) avec `interfaceWhiteList` + `initialPeersList` pour contourner le multi-cartes (`Wi-Fi`, `vEthernet WSL`, `VirtualBox`) et les blocages multicast du pare-feu Windows Defender.
-
 ---
 
-## Arborescence du dépôt
+## Quick Start
 
-| Dossier | Rôle |
-| --- | --- |
-| [`docs/`](docs/) | Audit local & risques, questions enseignant, CdC, architecture réseau, planning, guide RPi 4 16 Go, recette |
-| [`rpi_bridge/`](rpi_bridge/) | Dockerfile multi-stage ARM64, Compose, liste blanche YAML, Fast DDS RPi, façades optionnelles, scripts d'audit/déploiement |
-| [`matlab_client/`](matlab_client/) | Configuration ROS 2 Windows, URDF Ned, simulateur local sans robot (`mock_ned_local.m`), supervision, commande, benchmark |
-| [`simulation_validation/`](simulation_validation/) | Banc hors-ligne prouvant l'agnosticité robot (robot ROS 1 générique + rejeu rosbag) |
-| [`benchmarks/`](benchmarks/) | Résultats chiffrés (fréquence, gigue, RTT, CPU/RAM/SD RPi 4) |
-| [`.agents/skills/`](.agents/skills/) | Skills opérationnels versionnés pour le binôme |
+### 1. Run `NedTwin` Locally (No Robot, No Raspberry Pi, No Docker)
 
----
+**Prerequisites:** MATLAB R2026b with **ROS Toolbox** and **Robotics System Toolbox**.
 
-## Démarrage rapide (développement chez soi sans robot)
+```bash
+git clone https://github.com/enrique-alex/ros1-ros2-gateway.git
+cd ros1-ros2-gateway
+```
 
-### 1. Test MATLAB 100 % local (sans Docker ni Raspberry Pi)
-
-Depuis MATLAB R2026b (répertoire courant `matlab_client/`) :
+From MATLAB (with the current working directory set to the cloned repository root):
 
 ```matlab
-addpath(genpath('C:\Projets\ros1-ros2-gateway\matlab_client'));
-setup_ros2_env('Mode', 'local');   % Domain ID 42, Fast DDS loopback
+rootDir = pwd;
+addpath(fullfile(rootDir, 'matlab_client'));
+addpath(fullfile(rootDir, 'matlab_client', 'src'));
+addpath(fullfile(rootDir, 'matlab_client', 'config'));
 
-% Terminal/session MATLAB 1 (ou timer non-bloquant intégré) :
-sim = mock_ned_local('RateHz', 50);
+% Launch NedTwin in local MOCK mode (built-in 44 Hz ROS 2 simulator):
+app = nedtwin.launch('Mode', 'mock', 'Model', 'ned');
 
-% Supervision temps réel (jumeau 3D automatique + courbes 6 axes) :
-monitor_joint_states('DurationSec', 15);
-
-% Envoi d'une trajectoire sécurisée :
-send_trajectory([0.0, -0.3, 0.4, 0.0, -0.5, 0.0], 'DurationSec', 3.0);
-
-% Benchmark fréquence & gigue :
-res = benchmark_joint_states('DurationSec', 10);
-
-% Arrêt propre du mock :
-sim.stop();
+% Other modes (also switchable live from the top bar):
+% app = nedtwin.launch('Mode', 'replay', 'Model', 'ned');
+% app = nedtwin.launch('Mode', 'live',   'Model', 'ned', 'RpiIP', '192.168.10.2', 'LocalIP', '192.168.10.10');
 ```
 
-### 2. Déploiement vers la Raspberry Pi 4
+Run the automated test suite (26 tests across 9 `matlab.unittest` suites) and the local performance benchmark:
+
+```matlab
+results = runtests(fullfile(pwd, 'matlab_client', 'tests'));
+disp(table(results));
+
+% Optional: measure local MOCK budgets (render time, RAM, display latency, UI blocking):
+bench = benchmark_nedtwin_budgets('DurationSec', 10.0, 'Visible', true);
+```
+
+### 2. Run the Robot-Agnostic Docker Simulation Stack (Optional, No MATLAB Needed)
+
+To test the Layer 1 `ros1_bridge` and watchdog with a simulated generic ROS 1 robot (zero Niryo code) on Linux or Windows Docker Desktop:
+
+```bash
+docker compose -f simulation_validation/docker-compose.sim.yml up
+```
+
+You can override the simulated robot joint layout without changing any container code (for example, a 4-DOF arm):
+
+```bash
+JOINT_NAMES=axis_1,axis_2,axis_3,axis_4 docker compose -f simulation_validation/docker-compose.sim.yml up
+```
+
+### 3. Deploy to Raspberry Pi 4 (Hardware Target)
+
+1. Copy [`.env.example`](.env.example) to `.env` (ignored by Git) and fill in your actual Ethernet IPs (`RPI_IP`, `WINDOWS_ETH_IP`, `ROBOT_IP`, `ROBOT_HOSTNAME`, `ROS_MASTER_URI`, `ROS_IP`).
+2. Transfer `rpi_bridge/` from Windows via OpenSSH and run the hardware pre-flight audit and provisioning scripts:
 
 ```powershell
-# 1. Copier .env.example vers .env (ignoré par Git) et adapter les IP réelles
 Copy-Item .env.example .env
-
-# 2. Synchroniser rpi_bridge/ vers la RPi 4 via OpenSSH
 .\rpi_bridge\scripts\deploy_from_windows.ps1 -RpiHost 192.168.10.2 -RpiUser ubuntu
-
-# 3. Premier audit matériel sur la Pi (RAM réelle, espace SD, alimentation)
 ssh ubuntu@192.168.10.2 "bash ~/ros1-ros2-gateway/rpi_bridge/scripts/audit_rpi.sh"
+ssh ubuntu@192.168.10.2 "sudo bash ~/ros1-ros2-gateway/rpi_bridge/scripts/setup_rpi.sh"
 ```
 
-## Documentation complète
+3. Pull the pre-built ARM64 image on the Raspberry Pi 4, start the gateway, and run the health check:
 
-- [00 — Audit local & analyse critique des risques](docs/00_audit_et_risques.md)
-- [01 — Questions à verrouiller avec le responsable](docs/01_questions_responsable.md)
-- [02 — Cahier des charges (CdCF & CdCT)](docs/02_cahier_des_charges.md)
-- [03 — Architecture réseau, DDS & QoS](docs/03_architecture_reseau.md)
-- [04 — Planning agile & répartition binôme](docs/04_gantt_planning.md)
-- [05 — Guide Raspberry Pi 4 (microSD 16 Go)](docs/05_guide_rpi4_16go.md)
-- [06 — Plan de recette & soutenance](docs/06_recette_et_soutenance.md)
+```bash
+cd ~/ros1-ros2-gateway
+docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml pull
+
+# Layer 1 generic mode (any standard ROS 1 robot):
+docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml up -d
+
+# Layer 1 + Layer 2 mode (Niryo Ned facade enabled):
+docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml --profile ned up -d
+
+bash rpi_bridge/scripts/healthcheck.sh
+```
+
+For full step-by-step commissioning instructions (home microSD flashing over smartphone hotspot, Windows USB-C Ethernet static IP and firewall rule, lab switch wiring, and 5-step validation checklist), see [`docs/08_guide_mise_en_service_tp.md`](docs/08_guide_mise_en_service_tp.md).
+
+---
+
+## Project Status and Roadmap
+
+| Component | Status | Verification Scope |
+| --- | --- | --- |
+| Multi-stage Docker images (`linux/arm64` + `linux/amd64`) | **Implemented** | Native GitHub Actions CI ([`build-rpi-arm64.yml`](.github/workflows/build-rpi-arm64.yml)) pushing to GHCR |
+| Layer 1 generic `ros1_bridge` + YAML whitelist + watchdog | **Implemented (Sim Ready)** | Configured with [`simulation_validation/docker-compose.sim.yml`](simulation_validation/docker-compose.sim.yml) |
+| Layer 2 optional Niryo Ned facade (`std_srvs` / JSON) | **Implemented** | Code complete in [`rpi_bridge/facade_nodes/niryo_ned/`](rpi_bridge/facade_nodes/niryo_ned/); pending physical Ned 1 test |
+| Raspberry Pi 4 16 GB provisioning and health scripts | **Implemented** | [`audit_rpi.sh`](rpi_bridge/scripts/audit_rpi.sh), [`setup_rpi.sh`](rpi_bridge/scripts/setup_rpi.sh), [`healthcheck.sh`](rpi_bridge/scripts/healthcheck.sh) ready for first flash |
+| `NedTwin` MATLAB digital twin (`MOCK`, `LIVE`, `REPLAY`) | **Implemented & Tested Locally** | 26/26 `matlab.unittest` cases passing, 0 `checkcode` warnings across 25 `.m` files |
+| `SafetyGate` (live-tunable 5 checks) & Learning Mode UI | **Implemented & Tested Locally** | Verified in `TestSafetyGate`, `TestSafetySettingsAndLearning`, and `TestTrajectoryPlanner` |
+| Multi-robot genericity (`Ned 1`, `Ned 2`, `UR5e`, 4-DOF URDF) | **Implemented & Tested Locally** | Verified in `TestNedTwinP0` and `TestGenericRobotP2` |
+| Local `MOCK` performance profiling | **Measured Locally** | Recorded in [`benchmarks/nedtwin_budgets_mock.csv`](benchmarks/nedtwin_budgets_mock.csv) and [`docs/07_jumeau_numerique.md`](docs/07_jumeau_numerique.md) |
+| Physical Raspberry Pi 4 + Niryo Ned 1 Ethernet commissioning | **Pending Hardware Validation** | Planned on dedicated lab switch (`TEST-01` to `TEST-09` in [`docs/06_recette_et_soutenance.md`](docs/06_recette_et_soutenance.md)) |
+| Real-hardware Ethernet benchmarks (rate, jitter, RTT, RPi RAM) | **Pending Hardware Validation** | Target metrics defined in [`benchmarks/README.md`](benchmarks/README.md); measurements to be archived after lab tests |
+
+---
+
+## Repository Structure
+
+| Path | Description |
+| --- | --- |
+| [`matlab_client/`](matlab_client/) | MATLAB R2026b client: `NedTwin` package (`+nedtwin/`), Fast DDS Unicast config, URDFs (`ned`, `ned2`, `generic_4dof_arm`), local 44 Hz mock simulator, legacy CLI facade, and 9 `matlab.unittest` suites |
+| [`rpi_bridge/`](rpi_bridge/) | Raspberry Pi 4 gateway: multi-stage ARM64/AMD64 `Dockerfile`, `docker-compose.yml`, YAML topic whitelist, Fast DDS profile, network watchdog, optional Niryo Ned facade, and provisioning/deployment scripts |
+| [`simulation_validation/`](simulation_validation/) | Offline Docker simulation bench (`docker-compose.sim.yml` + `mock_ros1_robot.py`) demonstrating robot-agnostic Layer 1 bridging with zero Niryo dependencies |
+| [`benchmarks/`](benchmarks/) | Lightweight CSV benchmark results ([`nedtwin_budgets_mock.csv`](benchmarks/nedtwin_budgets_mock.csv)) and metrology target definitions ([`benchmarks/README.md`](benchmarks/README.md)) |
+| [`.github/workflows/`](.github/workflows/) | Native `ubuntu-24.04-arm` and `ubuntu-24.04` GitHub Actions workflow ([`build-rpi-arm64.yml`](.github/workflows/build-rpi-arm64.yml)) |
+| [`docs/`](docs/) | Detailed engineering specifications, architecture, commissioning guides, and visual captures |
+
+### Technical Documentation (French)
+
+The detailed engineering documentation in [`docs/`](docs/) is maintained in French:
+
+- **Architecture and networking:** [`docs/03_architecture_reseau.md`](docs/03_architecture_reseau.md)
+- **Raspberry Pi 4 (16 GB microSD) guide:** [`docs/05_guide_rpi4_16go.md`](docs/05_guide_rpi4_16go.md)
+- **End-to-end lab commissioning guide:** [`docs/08_guide_mise_en_service_tp.md`](docs/08_guide_mise_en_service_tp.md)
+- **`NedTwin` digital twin audit, design, and measured `MOCK` budgets:** [`docs/07_jumeau_numerique.md`](docs/07_jumeau_numerique.md)
+- **Requirements and acceptance plan:** [`docs/02_cahier_des_charges.md`](docs/02_cahier_des_charges.md), [`docs/06_recette_et_soutenance.md`](docs/06_recette_et_soutenance.md)
+
+<details>
+<summary>Project management and initial audit records</summary>
+
+- [`docs/00_audit_et_risques.md`](docs/00_audit_et_risques.md): Initial local environment audit and risk register
+- [`docs/01_questions_responsable.md`](docs/01_questions_responsable.md): Lab hardware questions checklist
+- [`docs/04_gantt_planning.md`](docs/04_gantt_planning.md): Agile milestones and task split
+
+</details>
+
+---
+
+## Contributing, Authors, and License
+
+- **Context:** Developed as a 4th-year robotics engineering project at **Polytech Lille** (`enrique-alex/ros1-ros2-gateway`).
+- **Contributing:** Issues and pull requests are welcome, especially feedback on additional ROS 1 manipulators, Fast DDS Unicast profiles, or Raspberry Pi 4 runtime profiling. Please keep `.env` files, SSH keys, and large binary recordings (`.bag`, `.mcap`, `.dae`, `.mat` caches) out of Git.
+- **License:** No `LICENSE` file has been added to the repository yet. Until a license (for example MIT or Apache-2.0) is committed, all rights remain reserved by the authors.

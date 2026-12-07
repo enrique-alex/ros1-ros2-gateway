@@ -3,11 +3,9 @@
   URDF résolu (sans macros xacro) du bras Niryo Ned (6 DDL) pour MATLAB importrobot().
   Dérivé directement de C:\Projets\_refs\ned_ros\niryo_robot_description\urdf\ned\niryo_ned.urdf.xacro
   et niryo_ned_param.urdf.xacro.
-  Note : Version autonome à géométries primitives légères (0 Ko de meshes,
-  les Collada .dae de 37,5 Mo sont exclus de Git).
-  Pour un rendu maillé STL détaillé, exécuter sync_urdf_from_refs.ps1 qui copie
-  les STL légers (130 Ko) et génère meshes/ned/niryo_ned_stl.urdf (auto-détecté
-  par monitor_joint_states.m et ignoré par Git).
+  Inclut les géométries primitives légères (<visual> et <collision>) sans dépendance binaire Git.
+  Pour le rendu maillé STL haute fidélité, exécuter sync_urdf_from_refs.ps1 qui génère
+  meshes/ned/niryo_ned_stl.urdf (ignoré par Git et chargé automatiquement par NedTwin).
 -->
 <robot name="niryo_ned">
   <link name="world"/>
@@ -30,6 +28,12 @@
         <cylinder radius="0.055" length="0.1065"/>
       </geometry>
     </visual>
+    <collision>
+      <origin xyz="0 0 0.05325" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.055" length="0.1065"/>
+      </geometry>
+    </collision>
   </link>
 
   <joint name="joint_1" type="revolute">
@@ -52,6 +56,12 @@
         <cylinder radius="0.042" length="0.065"/>
       </geometry>
     </visual>
+    <collision>
+      <origin xyz="0 0 0.0325" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.042" length="0.065"/>
+      </geometry>
+    </collision>
   </link>
 
   <joint name="joint_2" type="revolute">
@@ -74,6 +84,12 @@
         <box size="0.221 0.045 0.045"/>
       </geometry>
     </visual>
+    <collision>
+      <origin xyz="0.1105 -0.006 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.180 0.042 0.042"/>
+      </geometry>
+    </collision>
   </link>
 
   <joint name="joint_3" type="revolute">
@@ -96,6 +112,12 @@
         <box size="0.055 0.055 0.045"/>
       </geometry>
     </visual>
+    <collision>
+      <origin xyz="0.0235 0.01625 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.050 0.050 0.042"/>
+      </geometry>
+    </collision>
   </link>
 
   <joint name="joint_4" type="revolute">
@@ -118,6 +140,12 @@
         <cylinder radius="0.028" length="0.188"/>
       </geometry>
     </visual>
+    <collision>
+      <origin xyz="0 0 0.094" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.026" length="0.155"/>
+      </geometry>
+    </collision>
   </link>
 
   <joint name="joint_5" type="revolute">
@@ -140,6 +168,12 @@
         <box size="0.032 0.032 0.032"/>
       </geometry>
     </visual>
+    <collision>
+      <origin xyz="0.01 0.0046 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.030 0.030 0.030"/>
+      </geometry>
+    </collision>
   </link>
 
   <joint name="joint_6" type="revolute">
@@ -162,6 +196,12 @@
         <cylinder radius="0.020" length="0.0215"/>
       </geometry>
     </visual>
+    <collision>
+      <origin xyz="0 0 0.01075" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.019" length="0.020"/>
+      </geometry>
+    </collision>
   </link>
 
   <joint name="hand_tool_joint" type="fixed">

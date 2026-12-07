@@ -26,7 +26,7 @@ function envInfo = setup_ros2_env(varargin)
     templateXml = fullfile(cfgDir, 'fastdds_windows.xml');
 
     if strcmp(mode, 'local')
-        % Mode 100 % local (loopback uniquement — immunisé contre multi-NIC & pare-feu)
+        % Mode 100 % local (loopback uniquement, isolé du multi-NIC et du pare-feu)
         xmlPath = fullfile(tempdir, sprintf('fastdds_matlab_local_d%d.xml', domainId));
         xmlContent = buildFastDdsXml({'127.0.0.1'}, {'127.0.0.1'});
         writeTextFile(xmlPath, xmlContent);
