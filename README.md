@@ -111,3 +111,4 @@ ssh ubuntu@192.168.10.2 "bash ~/ros1-ros2-gateway/rpi_bridge/scripts/audit_rpi.s
 - [05 : Guide Raspberry Pi 4 (microSD 16 Go)](docs/05_guide_rpi4_16go.md)
 - [06 : Plan de recette et soutenance](docs/06_recette_et_soutenance.md)
 - [07 : Jumeau numérique NedTwin (audit R2026b, architecture et budgets)](docs/07_jumeau_numerique.md)
+- [08 : Guide de mise en service de A à Z (chez soi vers salle de TP Polytech)](docs/08_guide_mise_en_service_tp.md)
