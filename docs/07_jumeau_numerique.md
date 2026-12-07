@@ -67,7 +67,7 @@ flowchart LR
         BUF["StateBuffer\nBuffer circulaire prealloue\n(6 min @ 50 Hz, erreurs suivi)"]
         GWH["GatewayHealth\nSynoptique 4 etages\nHz, age, gigue, pertes, RTT"]
         PLAN["TrajectoryPlanner\nCible articulaire ou IK\nquinticpolytraj / trapveltraj"]
-        SAFE["SafetyGate (5 verrous)\nBornes, Vitesse, Auto-collision SRDF\nTable Z>=8 mm, Singularite Yoshikawa"]
+        SAFE["SafetyGate (5 verrous)\nSeuils reglables en direct :\nBornes, Vitesse, SRDF, Table Z\nSingularite (avertissement/blocage)"]
         REC["Recorder\nExport .mat/.csv/.mp4/.gif\nLecteur temporel REPLAY"]
     end
 
@@ -105,18 +105,18 @@ flowchart LR
 +---------------------------------------------------------------+------------------------------------------------------+
 |                                                               | PASSERELLE : Ned > RPi 4 > Fast DDS > MATLAB         |
 |  SCENE 3D (uiaxes, eclairage Gouraud double source, sol Z=0)  | [Robot: STANDBY] > [Bridge: WD OK] > [DDS] > [UI]    |
-|                                                               | Services Couche 2 : [Calibrer] [Couple libre] [Eff.] |
+|                                                               | Services Couche 2 : [Calibrer] [Apprentissage] [Eff.]|
 |    Robot Reel (STL couleurs Niryo opaques)                    +------------------------------------------------------+
 |    Fantome Consigne (STL bleu semi-transparent)               | ONGLETS D'INGENIERIE (uitabgroup)                    |
-|    Fantome Previsualisation (STL orange anime)                | [ 1. Supervision | 2. Consigne/Securite | 3. Diag ]  |
+|    Fantome Previsualisation (STL orange anime)                | [1. Axes | 2. Commande | 3. Diag. | 4. Sec./Apprent.]|
 |    Traces TCP reelle (cyan) et prevue (orange pointille)      | ---------------------------------------------------- |
 |    Enveloppe de travail 3D translucide (cache .mat hors Git)  | Onglet 1 : 6 jauges URDF (vert/orange/rouge) + 10 s  |
 |                                                               | Onglet 2 : Poses rapides, 6 curseurs + spinners,     |
 |  [Vue ISO][Face][Cote][Dessus] [x]Reperes [ ]Enveloppe 3D     |            saisie cartesienne (X,Y,Z,R,P,Y) + MGI,   |
 +---------------------------------------------------------------+            loi horaire, Test a blanc, Simuler,       |
-|  [Exporter .mat/.csv][Ouvrir...][Video MP4/GIF]               |            Executer (verrouille si SafetyGate !=5/5) |
-|  [Lecture/Pause] [=======|------------] [x1.0] 05.60/12.00 s  |            5 lignes de diagnostic SafetyGate         |
-+---------------------------------------------------------------+ Onglet 3 : Tableau RMS/Crete/Etab. + erreur + histo. |
+|  [Exporter .mat/.csv][Ouvrir...][Video MP4/GIF]               |            Executer, Reglages securite, 5 verrous    |
+|  [Lecture/Pause] [=======|------------] [x1.0] 05.60/12.00 s  | Onglet 3 : Tableau RMS/Crete/Etab. + erreur + histo. |
++---------------------------------------------------------------+ Onglet 4 : Seuils SafetyGate + Mode apprentissage    |
 |  Barre d'etat inferieure (retours d'actions et erreurs)                                                              |
 +----------------------------------------------------------------------------------------------------------------------+
 ```
@@ -129,8 +129,8 @@ flowchart LR
 | `+nedtwin/RobotModelSpec.m` | Catalogue paramétrable (`ned`, `ned2`, `ur5e`, `custom` URDF), chargement STL ou primitives, couleurs par corps, matrice SRDF d'auto-collision, mappage bidirectionnel des axes ROS, calcul et cache `.mat` hors Git de l'enveloppe de travail | Aucune | `TestNedTwinP0`, `TestGenericRobotP2`, `TestWorkspaceEnvelopeP2` |
 | `+nedtwin/StateBuffer.m` | Buffer circulaire préalloué (`handle`, ~3,2 Mo pour 18 000 échantillons) alimenté par callbacks : états réels, consignes interpolées, cinématique directe TCP, erreurs de suivi (RMS, crête, temps d'établissement à 1 deg), statistiques de cadence, gigue et pertes | Aucune | `TestNedTwinP0`, `TestGatewayAndDiagnostics` |
 | `+nedtwin/GatewayHealth.m` | Synthèse des 4 étages passerelle (`/gateway/watchdog_state`, `/gateway/heartbeat`, `/gateway/heartbeat_echo`, `/gateway/ned/status_json`), calcul RTT monotone, détection mode dégradé (`<= 1,5 s`), métriques de rendu | Aucune | `TestNedTwinP0`, `TestGatewayAndDiagnostics` |
-| `+nedtwin/SafetyGate.m` | Porte de sécurité pré-envoi à 5 contrôles (bornes + marge 2 deg, vitesse crête, auto-collision 3D filtrée SRDF, plan de table `Z >= 8 mm`, manipulabilité de Yoshikawa par `geometricJacobian`), verdicts explicites en français | Aucune | `TestSafetyGate` |
-| `+nedtwin/TrajectoryPlanner.m` | Cible articulaire ou cartésienne (`inverseKinematics` en cache), profils `quinticpolytraj` et `trapveltraj`, exécution verrouillée par `SafetyGate` via `send_trajectory` (avec support `DryRun`) | Aucune | `TestTrajectoryPlanner` |
+| `+nedtwin/SafetyGate.m` | Porte de sécurité pré-envoi à 5 contrôles réglables à chaud (bornes + marge, vitesse crête bornée par l'URDF, auto-collision 3D filtrée SRDF, plan de table Z, manipulabilité de Yoshikawa en mode avertissement articulaire ou blocage strict), verdicts explicites en français | Aucune | `TestSafetyGate`, `TestSafetySettingsAndLearning` |
+| `+nedtwin/TrajectoryPlanner.m` | Cible articulaire, cartésienne (`inverseKinematics` en cache) ou séquence multi-points apprise, profils `quinticpolytraj` et `trapveltraj`, exécution verrouillée par `SafetyGate` via `send_trajectory` (avec support `DryRun`) | Aucune | `TestTrajectoryPlanner`, `TestSafetySettingsAndLearning` |
 | `+nedtwin/Recorder.m` | Enregistrement PC Windows vers `.mat` et `.csv` horodatés, relecture `REPLAY` (`x0,25` à `x4,0`, pause, `seek`), session de secours intégrée, export vidéo `.mp4` (`VideoWriter`) et `.gif` (`imwrite`) | Minimale (capture `uifigure`) | `TestRecorderReplay`, `TestVideoExportP2` |
 | `+nedtwin/SceneRenderer.m` | Rendu 3D `uiaxes` : sol quadrillé, éclairage Gouraud double source, 3 arbres `hgtransform` (`Réel`, `Consigne`, `Prévisualisation`), traces TCP 3D, trièdre cible MGI, enveloppe de travail translucide | `uiaxes` | `TestNedTwinP0`, `TestWorkspaceEnvelopeP2` |
 | `+nedtwin/App.m` | Application `uifigure` complète, bascule à chaud `LIVE` / `MOCK` / `REPLAY`, timer de rendu 30 FPS, arrêt d'urgence `/gateway/ned/stop`, fermeture propre (`onCleanup` / `delete`) | `uifigure` | Suites d'intégration + captures |
@@ -191,15 +191,15 @@ Quatre arbitrages ont été tranchés par la mesure plutôt que par hypothèse :
 
 ### Ce qui est vérifié et opérationnel sur poste Windows (`MOCK` et `REPLAY`)
 
-- 24 tests automatisés répartis en 8 suites `matlab.unittest` (`TestNedTwinP0`, `TestSafetyGate`, `TestTrajectoryPlanner`, `TestGatewayAndDiagnostics`, `TestRecorderReplay`, `TestGenericRobotP2`, `TestWorkspaceEnvelopeP2`, `TestVideoExportP2`), tous au vert, avec 0 avertissement `checkcode`.
+- 26 tests automatisés répartis en 9 suites `matlab.unittest` (`TestNedTwinP0`, `TestSafetyGate`, `TestSafetySettingsAndLearning`, `TestTrajectoryPlanner`, `TestGatewayAndDiagnostics`, `TestRecorderReplay`, `TestGenericRobotP2`, `TestWorkspaceEnvelopeP2`, `TestVideoExportP2`), tous au vert, avec 0 avertissement `checkcode`.
 - Rendu STL fidèle pour `Ned 1` et `Ned 2`, généricité démontrée sur `Universal UR5e` et sur un URDF 4 DDL externe avec mappage des axes ROS.
-- Porte `SafetyGate` à 5 contrôles, planification quintique/trapézoïdale, MGI cartésien, enregistreur `.mat`/`.csv`, relecture `REPLAY` (`x0,25` à `x4,0`), enveloppe 3D en cache `.mat` hors Git et export `.mp4`/`.gif`.
+- Porte `SafetyGate` à 5 contrôles entièrement réglable à chaud dans l'onglet `4. Sécurité & Apprent.` (vitesse max, marge butées, garde table Z, seuil de singularité, activation/désactivation SRDF et table, mode avertissement par défaut sur singularité poignet `J5 = 0 deg` en espace articulaire ou blocage strict), planification quintique/trapézoïdale, MGI cartésien, mode apprentissage (`/gateway/ned/learning_mode`) avec capture et exécution de séquences multi-points, enregistreur `.mat`/`.csv`, relecture `REPLAY` (`x0,25` à `x4,0`), enveloppe 3D en cache `.mat` hors Git et export `.mp4`/`.gif`.
 
 ### Limites connues
 
 1. **Contention mono-thread en mode `MOCK` sur poste chargé :** lorsque le CPU hôte est fortement sollicité par d'autres applications (~60 % de charge de fond sur i7-8550U à 1,79 GHz), la cohabitation dans un même processus MATLAB de `mock_ned_local` (44 Hz), du client ROS 2 et de Chromium CEF peut occasionner des pics ponctuels de `500` à `880 ms` sur l'intervalle inter-ticks. En mode `LIVE`, le simulateur local est absent, ce qui libère cette charge.
 2. **Absence d'`interactiveRigidBodyTree` dans `uifigure` :** remplacé par le panneau double (curseurs articulaires + coordonnées cartésiennes TCP et `inverseKinematics`), plus déterministe en démonstration.
-3. **Modèle exact en salle de TP (`Ned 1` vs `Ned 2`) :** tant que la version matérielle n'est pas confirmée à Polytech Lille, le sélecteur `Modèle` de la barre supérieure permet la bascule instantanée entre `ned` et `ned2`.
+3. **Modèle en salle de TP confirmé (`Niryo Ned 1`) :** le sélecteur `Modèle` démarre sur `ned` (Ned 1) tout en permettant la bascule instantanée vers `ned2` ou `ur5e` si un autre bras est utilisé.
 
 ### Ce qui reste à valider sur le vrai robot et la Raspberry Pi 4 à Polytech Lille
 

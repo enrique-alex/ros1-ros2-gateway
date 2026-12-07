@@ -271,12 +271,12 @@ app = nedtwin.launch('Mode', 'live', 'Model', 'ned', ...
 - **Attendu :**
   - bannière verte `ÉTAT : NOMINAL` ;
   - 4 cartes vertes dans le synoptique passerelle (`Robot`, `Bridge : WD OK`, `DDS`, `MATLAB`) ;
-  - en passant le robot en couple libre (`Couple libre : ON`) ou en le bougeant doucement à la main, le bras Ned 1 3D et les 6 jauges suivent en temps réel.
+  - en passant le robot en mode apprentissage (`Apprentissage : ON`, barre supérieure ou onglet `4. Sécurité & Apprent.`) et en le bougeant doucement à la main, le bras Ned 1 3D et les 6 jauges suivent en temps réel.
 
 ### Contrôle 5 : Premier mouvement piloté en sécurité
 
-1. Ouvrir l'onglet `2. Consigne et sécurité`.
-2. Cocher **`Test à blanc`** (`DryRun`), ajuster une petite cible (ex. `+10 deg` sur `J1`), vérifier les **5 lignes vertes `SafetyGate`**, cliquer sur `Simuler` puis `Exécuter`.
+1. Ouvrir l'onglet `2. Commande` (et, si besoin d'ajuster un seuil, `4. Sécurité & Apprent.`).
+2. Cocher **`Test à blanc`** (`DryRun`), ajuster une petite cible (ex. `+10 deg` sur `J1`), vérifier le verdict **`SafetyGate`**, cliquer sur `Simuler` puis `Exécuter`.
 3. Décocher `Test à blanc`, régler une durée prudente (`4.0 s`), garder la main prête sur le bouton rouge `ARRÊT D'URGENCE` (et l'arrêt matériel du robot), puis cliquer sur `Exécuter`.
 
 ---

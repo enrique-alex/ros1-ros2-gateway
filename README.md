@@ -13,7 +13,7 @@ Projet intégrateur : **Polytech Lille, 4e année**.
 L'application MATLAB programmatique **`NedTwin`** (`matlab_client/+nedtwin/`, basée sur `uifigure`, zéro fichier `.mlapp` binaire) combine quatre fonctions d'ingénierie en temps réel sans aucun `receive()` bloquant :
 
 - **Refléter :** rendu 3D STL (`Ned 1`, `Ned 2`, `Universal UR5e` ou URDF externe), 6 jauges articulaires avec alertes de proximité butées, courbes glissantes et synoptique vivant à 4 étages (`Ned ROS 1 > RPi 4 > Fast DDS > MATLAB`).
-- **Anticiper :** 3 robots superposés (réel opaque, consigne bleue, prévisualisation orange animée), saisie articulaire ou cartésienne (`inverseKinematics`), lois quintique/trapézoïdale et porte de sécurité **`SafetyGate`** à 5 verrous (bornes, vitesse, auto-collision SRDF, plan de table, singularité) avant tout envoi.
+- **Anticiper :** 3 robots superposés (réel opaque, consigne bleue, prévisualisation orange animée), saisie articulaire ou cartésienne (`inverseKinematics`), lois quintique/trapézoïdale, porte de sécurité **`SafetyGate`** à 5 verrous réglables à chaud (bornes, vitesse, auto-collision SRDF, plan de table, singularité) et **mode apprentissage** (capture et relecture de séquences multi-points).
 - **Diagnostiquer :** erreur de suivi par axe (RMS, crête, temps d'établissement à 1 deg), trace 3D du TCP réel face à la trace prévue, histogramme de période DDS et arrêt d'urgence logiciel `/gateway/ned/stop`.
 - **Rejouer :** enregistreur de vol côté PC Windows (`.mat` et `.csv`, 0 octet sur la microSD de la RPi 4), mode `REPLAY` hors ligne (`x0,25` à `x4,0`) et export vidéo `.mp4` / `.gif`.
 
@@ -79,7 +79,7 @@ app = nedtwin.launch('Mode', 'mock', 'Model', 'ned');
 % app = nedtwin.launch('Mode', 'live',   'Model', 'ned2');
 % app = nedtwin.launch('Mode', 'replay', 'Model', 'ned');
 
-% Exécuter les 24 tests unitaires et d'intégration (matlab.unittest) :
+% Exécuter les 26 tests unitaires et d'intégration (matlab.unittest) :
 results = runtests('C:\Projets\ros1-ros2-gateway\matlab_client\tests');
 
 % Mesurer les 4 budgets de performance sur le poste local :
