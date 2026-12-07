@@ -11,6 +11,7 @@ Supervise and command ROS 1 robots (including Niryo Ned / Ned 2 and generic mani
 ![MATLAB R2026b](https://img.shields.io/badge/MATLAB-R2026b-0076A8)
 ![Platform ARM64](https://img.shields.io/badge/Target-Raspberry%20Pi%204%20ARM64%20(16%20GB%20SD)-C51A4A)
 ![Status WIP](https://img.shields.io/badge/Status-Work%20in%20Progress-D97706)
+[![License: MIT](https://img.shields.io/badge/License-MIT-16A34A)](LICENSE)
 
 </div>
 
@@ -198,4 +199,4 @@ The detailed engineering documentation in [`docs/`](docs/) is maintained in Fren
 
 - **Context:** Developed as a 4th-year robotics engineering project at **Polytech Lille** (`enrique-alex/ros1-ros2-gateway`).
 - **Contributing:** Issues and pull requests are welcome, especially feedback on additional ROS 1 manipulators, Fast DDS Unicast profiles, or Raspberry Pi 4 runtime profiling. Please keep `.env` files, SSH keys, and large binary recordings (`.bag`, `.mcap`, `.dae`, `.mat` caches) out of Git.
-- **License:** No `LICENSE` file has been added to the repository yet. Until a license (for example MIT or Apache-2.0) is committed, all rights remain reserved by the authors.
+- **License:** Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for details.
