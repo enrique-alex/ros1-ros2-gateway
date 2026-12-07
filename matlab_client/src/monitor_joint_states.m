@@ -39,7 +39,7 @@ function summary = monitor_joint_states(varargin)
     ownsConn = isempty(conn);
     if ownsConn
         conn = connect_robot('TimeoutSec', max(3.0, timeoutSec));
-        cleanupConn = onCleanup(@() conn.close()); %#ok<NASGU>
+        cleanupConn = onCleanup(@() conn.close());
     elseif ~isfield(conn, 'jointSub') || isempty(conn.jointSub) || (isa(conn.jointSub, 'handle') && ~isvalid(conn.jointSub))
         error('monitor_joint_states:ClosedConnection', ...
             'La connexion ROS 2 fournie (conn) est invalide ou a déjà été fermée.');

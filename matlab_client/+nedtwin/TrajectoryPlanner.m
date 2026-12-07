@@ -174,7 +174,9 @@ classdef TrajectoryPlanner < handle
                 'QGoal', qGoalCol, ...
                 'TcpPath', tcpPath, ...
                 'GoalTform', goalTform, ...
-                'Verdict', verdict);
+                'Verdict', verdict, ...
+                'SafetySignature', []);
+            plan.SafetySignature = obj.computePlanSignature(plan);
 
             obj.LastPlan = plan;
             obj.HasValidPlan = verdict.IsAllowed;
@@ -193,12 +195,22 @@ classdef TrajectoryPlanner < handle
             end
 
             if isempty(plan) || ~isfield(plan, 'Q') || isempty(plan.Q)
+                if isfield(plan, 'Verdict') && isstruct(plan.Verdict) && isfield(plan.Verdict, 'IsAllowed') && ~plan.Verdict.IsAllowed
+                    error('nedtwin:TrajectoryPlanner:SafetyGateBlocked', ...
+                        'Envoi refusé par SafetyGate : %s', plan.Verdict.SummaryFr);
+                end
                 error('nedtwin:TrajectoryPlanner:EmptyPlan', ...
                     'Aucune trajectoire valide n''est préparée.');
             end
 
-            % Ré-évaluation défensive obligatoire de SafetyGate avant tout envoi
-            freshVerdict = obj.SafetyGate.evaluate(plan.Q, plan.Qd, plan.TimeSec, plan.QStart);
+            % Réutiliser le verdict si et seulement si la signature d'intégrité du plan et des seuils SafetyGate est intacte
+            if isfield(plan, 'Verdict') && isstruct(plan.Verdict) ...
+                    && isfield(plan, 'SafetySignature') && ~isempty(plan.SafetySignature) ...
+                    && isequal(plan.SafetySignature, obj.computePlanSignature(plan))
+                freshVerdict = plan.Verdict;
+            else
+                freshVerdict = obj.SafetyGate.evaluate(plan.Q, plan.Qd, plan.TimeSec, plan.QStart);
+            end
             if ~freshVerdict.IsAllowed
                 error('nedtwin:TrajectoryPlanner:SafetyGateBlocked', ...
                     'Envoi refusé par SafetyGate : %s', freshVerdict.SummaryFr);
@@ -218,8 +230,34 @@ classdef TrajectoryPlanner < handle
                 'DryRun', logical(dryRun));
 
             if ~dryRun && ~isempty(stateBuffer) && isa(stateBuffer, 'nedtwin.StateBuffer')
-                stateBuffer.registerCommandTrajectory(plan.Q, plan.TimeSec);
+                tcpCached = [];
+                if isfield(plan, 'TcpPath')
+                    tcpCached = plan.TcpPath;
+                end
+                stateBuffer.registerCommandTrajectory(plan.Q, plan.TimeSec, [], tcpCached);
             end
+        end
+    end
+
+    methods (Access = private)
+        function sig = computePlanSignature(obj, plan)
+            sg = obj.SafetyGate;
+            qVec = double(plan.Q(:));
+            qdVec = double(plan.Qd(:));
+            tVec = double(plan.TimeSec(:));
+            qsVec = double(plan.QStart(:));
+            wQ = (1:numel(qVec))';
+            wQd = (1:numel(qdVec))';
+            sig = [ ...
+                double(size(plan.Q, 1)), double(size(plan.Q, 2)), ...
+                sum(qVec .* wQ), sum(abs(qVec)), ...
+                sum(qdVec .* wQd), sum(abs(qdVec)), ...
+                sum(tVec), tVec(1), tVec(end), ...
+                sum(qsVec .* (1:numel(qsVec))'), ...
+                double(sg.SafetyMarginDeg), double(sg.MaxVelRadPerSec), ...
+                double(sg.TableZMeters), double(sg.TableClearanceMeters), ...
+                double(sg.ManipulabilityMin), double(sg.MaxCollisionKeyframes), ...
+                double(sum(double(char(obj.ModelSpec.ModelKey))))];
         end
     end
 end

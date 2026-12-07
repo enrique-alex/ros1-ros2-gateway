@@ -30,7 +30,7 @@ classdef TestWorkspaceEnvelopeP2 < matlab.unittest.TestCase
 
             % Cas limite : URDF planaire 2 axes (points 100 % coplanaires dans Y = 0)
             planarUrdf = fullfile(tempdir, sprintf('planar_2dof_%d.urdf', randi(1e6)));
-            fileGuard = onCleanup(@() safeDeleteFile(planarUrdf)); %#ok<NASGU>
+            fileGuard = onCleanup(@() safeDeleteFile(planarUrdf));
             writePlanar2DofUrdf(planarUrdf);
             specPlanar = nedtwin.RobotModelSpec.load('custom', 'UrdfPath', planarUrdf);
             cPlanar = specPlanar.getOrComputeWorkspaceCloud(200, true);
@@ -79,12 +79,15 @@ function writePlanar2DofUrdf(outPath)
         '  </joint>' newline ...
         '</robot>' newline];
     fid = fopen(outPath, 'w', 'n', 'UTF-8');
-    cleaner = onCleanup(@() fclose(fid)); %#ok<NASGU>
+    cleaner = onCleanup(@() fclose(fid));
     fwrite(fid, xml, 'char');
 end
 
 function safeDeleteFile(p)
     if isfile(p)
-        try, delete(p); catch, end
+        try
+            delete(p);
+        catch
+        end
     end
 end

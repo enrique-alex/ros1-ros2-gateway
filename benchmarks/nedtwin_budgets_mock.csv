@@ -1,0 +1,2 @@
+timestamp_iso,duration_s,render_fps,mean_render_ms,p95_render_ms,matlab_ram_overhead_mb,dds_servers_mb,total_twin_ram_mb,cold_engine_dll_mb,mean_display_latency_ms,p95_display_latency_ms,max_drawnow_ms,max_timer_excess_ms,max_ui_block_ms,dds_rate_hz,dds_jitter_ms,rtt_ms,pass_render,pass_ram,pass_latency,pass_uiblock,all_pass
+2026-12-07T22:58:10,10.00,19.72,9.131,20.870,121.24,177.36,298.60,861.80,49.201,372.717,883.329,840.701,883.329,21.12,67.885,51.443,1,1,1,0,0

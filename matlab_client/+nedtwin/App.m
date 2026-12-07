@@ -94,8 +94,13 @@ classdef App < handle
         HasMock logical = false
         LastRenderedSeq uint64 = uint64(0)
         TickCounter uint64 = uint64(0)
+        LastFrameEndMono uint64
+        HasLastFrameEnd logical = false
         IsReconfiguring logical = false
         IsUpdatingControls logical = false
+        IsEvaluatingSafety logical = false
+        TargetGoalRad double = []
+        PlannerControlsDirty logical = false
         LastReplayWallMono uint64
         BaselineMemMb double = 0.0
     end
@@ -134,6 +139,7 @@ classdef App < handle
             obj.Buffer = nedtwin.StateBuffer(obj.ModelSpec, 18000);
             obj.Health = nedtwin.GatewayHealth(initMode);
             obj.SafetyGate = nedtwin.SafetyGate(obj.ModelSpec);
+            obj.SafetyGate.InterPoseYieldFcn = @() obj.pumpCooperativeFrame();
             obj.Planner = nedtwin.TrajectoryPlanner(obj.ModelSpec, obj.SafetyGate);
             obj.Recorder = nedtwin.Recorder();
 
@@ -146,6 +152,7 @@ classdef App < handle
             obj.Renderer = nedtwin.SceneRenderer(obj.SceneAxes, obj.ModelSpec);
             obj.configureJointWidgets();
             obj.configurePlannerBoundsAndPose(obj.ModelSpec.NamedPoses.Observation);
+            obj.Renderer.prewarmGhostBuffers();
             drawnow;
 
             obj.switchMode(initMode);
@@ -159,7 +166,7 @@ classdef App < handle
             obj.RenderTimer = timer( ...
                 'Name', 'NedTwinRenderTimer', ...
                 'ExecutionMode', 'fixedRate', ...
-                'BusyMode', 'drop', ...
+                'BusyMode', 'queue', ...
                 'Period', periodSec, ...
                 'TimerFcn', @(~, ~) obj.onRenderTimerTickSafe(periodSec * 1000.0), ...
                 'ErrorFcn', @(~, evt) fprintf(2, '[NedTwin][RenderTimerError] %s\n', evt.Data.message));
@@ -204,12 +211,16 @@ classdef App < handle
             end
 
             obj.IsReconfiguring = true;
-            reconfGuard = onCleanup(@() obj.clearReconfiguring()); %#ok<NASGU>
+            reconfGuard = onCleanup(@() obj.clearReconfiguring());
             obj.teardownActiveConnections();
             obj.Mode = modeClean;
             obj.Buffer.reset();
             obj.Health.reset(modeClean);
+            obj.IsPreviewAnimating = false;
+            obj.Renderer.setPreviewGhostPose([], false);
             obj.Renderer.setCommandGhostPose([], false);
+            obj.Renderer.setTargetTriadPose(eye(4), false);
+            obj.Renderer.updateTcpTraces([], []);
             obj.LastRenderedSeq = uint64(0);
             obj.syncDropdownValue(obj.ModeDropdown, upper(modeClean));
 
@@ -223,11 +234,11 @@ classdef App < handle
                             mockJoints = obj.ModelSpec.RosJointNames;
                             mockHome = obj.ModelSpec.HomeConfig;
                         end
-                        obj.MockSim = mock_ned_local('RateHz', 50, 'JointNames', mockJoints, ...
+                        obj.MockSim = mock_ned_local('RateHz', 44, 'JointNames', mockJoints, ...
                             'InitialPositions', mockHome, 'EnableGatewayMock', true);
                         obj.HasMock = true;
                         obj.openNonBlockingRosClient('/nedtwin_client_mock');
-                        obj.setFooterStatus('Mode MOCK actif : simulateur ROS 2 local 50 Hz démarré.', [0.55 0.90 0.68]);
+                        obj.setFooterStatus('Mode MOCK actif : simulateur ROS 2 local 44 Hz démarré.', [0.55 0.90 0.68]);
 
                     case 'live'
                         setup_ros2_env('Mode', 'rpi', 'DomainID', obj.DomainID, ...
@@ -249,7 +260,16 @@ classdef App < handle
                 obj.setFooterStatus(sprintf('Erreur bascule mode %s : %s', upper(modeClean), ex.message), [0.98 0.45 0.45]);
             end
 
-            obj.refreshSafetyEvaluation();
+            if strcmp(modeClean, 'replay')
+                obj.Renderer.setPreviewGhostPose([], false);
+                obj.Renderer.updateTcpTraces([], []);
+            else
+                obj.refreshSafetyEvaluation();
+                if strcmp(modeClean, 'live')
+                    obj.Renderer.setPreviewGhostPose([], false);
+                    obj.Renderer.updateTcpTraces([], []);
+                end
+            end
             obj.refreshBannerAndHealth();
         end
 
@@ -289,7 +309,7 @@ classdef App < handle
 
         function plan = prepareTargetTrajectory(obj, qGoalRad, durationSec, profileType)
         %PREPARETARGETTRAJECTORY Planifie, met à jour SafetyGate (UI + bouton Envoyer) et le fantôme orange.
-            if nargin >= 3 && ~isempty(durationSec)
+            if nargin >= 3 && ~isempty(durationSec) && abs(obj.DurationSpinner.Value - double(durationSec)) > 1e-6
                 obj.DurationSpinner.Value = double(durationSec);
             end
             if nargin >= 4 && ~isempty(profileType)
@@ -297,6 +317,10 @@ classdef App < handle
             end
             obj.setTargetControlsRad(qGoalRad);
             plan = obj.refreshSafetyEvaluation();
+            if ~obj.IsClosed && ~isempty(obj.RenderTimer) && isvalid(obj.RenderTimer) ...
+                    && strcmp(obj.RenderTimer.Running, 'on')
+                obj.onRenderTimerTickSafe(obj.RenderTimer.Period * 1000.0);
+            end
         end
 
         function startPreviewAnimation(obj)
@@ -318,7 +342,7 @@ classdef App < handle
 
         function report = sendPreparedTrajectory(obj)
         %SENDPREPAREDTRAJECTORY Envoie la trajectoire préparée (bloqué si SafetyGate ~= 5/5).
-            plan = obj.refreshSafetyEvaluation();
+            [plan, didRecompute] = obj.getOrRefreshCurrentPlan();
             if ~plan.Verdict.IsAllowed
                 error('nedtwin:App:SafetyGateLocked', ...
                     'Impossible d''envoyer : %s', plan.Verdict.SummaryFr);
@@ -326,6 +350,15 @@ classdef App < handle
             if strcmp(obj.Mode, 'replay') && ~obj.DryRunCheck.Value
                 error('nedtwin:App:ReplayReadOnly', ...
                     'Envoi réel interdit en mode REPLAY (activer DryRun ou passer en MOCK/LIVE).');
+            end
+            if didRecompute && ~obj.IsClosed
+                % Pomper une trame UI 30 FPS coopérative entre la ré-évaluation 3D et l'émission DDS
+                if ~isempty(obj.RenderTimer) && isvalid(obj.RenderTimer) && strcmp(obj.RenderTimer.Running, 'on')
+                    obj.onRenderTimerTickSafe(obj.RenderTimer.Period * 1000.0);
+                end
+                if obj.IsClosed
+                    error('nedtwin:App:ClosedFigure', 'La fenêtre NedTwin a été fermée avant l''envoi.');
+                end
             end
 
             isDry = logical(obj.DryRunCheck.Value);
@@ -390,8 +423,48 @@ classdef App < handle
             if ~isempty(outDir) && ~isfolder(outDir)
                 mkdir(outDir);
             end
+            wasRunningTimer = false;
+            if ~isempty(obj.RenderTimer) && isvalid(obj.RenderTimer) ...
+                    && strcmp(obj.RenderTimer.Running, 'on')
+                stop(obj.RenderTimer);
+                wasRunningTimer = true;
+            end
+            timerGuard = onCleanup(@() obj.resumeTimerIfNeeded(wasRunningTimer));
+            prevTbVis = '';
+            if ~isempty(obj.SceneAxes) && isgraphics(obj.SceneAxes) && ~isempty(obj.SceneAxes.Toolbar)
+                prevTbVis = char(obj.SceneAxes.Toolbar.Visible);
+                obj.SceneAxes.Toolbar.Visible = 'off';
+            end
+            tbGuard = onCleanup(@() obj.restoreSceneToolbar(prevTbVis));
             drawnow;
             exportapp(obj.Figure, outPngPath);
+        end
+
+        function selectTab(obj, tabIndex)
+        %SELECTTAB Sélectionne l'onglet d'ingénierie actif (1 = Supervision, 2 = Consigne, 3 = Diagnostic).
+            if isempty(obj.RightTabs) || ~isgraphics(obj.RightTabs)
+                return;
+            end
+            switch tabIndex
+                case {1, 'joints', 'supervision'}
+                    obj.RightTabs.SelectedTab = obj.TabJoints;
+                    snap = obj.Buffer.latestSnapshot();
+                    if snap.HasData
+                        obj.updateGaugesAndCurves(snap.QReal);
+                    end
+                case {2, 'planner', 'consigne'}
+                    obj.RightTabs.SelectedTab = obj.TabPlanner;
+                    obj.flushPendingPlannerControls();
+                    obj.refreshSafetyEvaluation();
+                case {3, 'diag', 'diagnostic'}
+                    obj.RightTabs.SelectedTab = obj.TabDiag;
+                    obj.updateDiagnosticsWidgets();
+            end
+            drawnow limitrate;
+        end
+
+        function resetPerformanceCounters(obj)
+            obj.Health.resetPerfCounters();
         end
 
         function videoInfo = exportVideo(obj, outFilePath, varargin)
@@ -405,7 +478,13 @@ classdef App < handle
                 stop(obj.RenderTimer);
                 wasRunningTimer = true;
             end
-            timerGuard = onCleanup(@() obj.resumeTimerIfNeeded(wasRunningTimer)); %#ok<NASGU>
+            timerGuard = onCleanup(@() obj.resumeTimerIfNeeded(wasRunningTimer));
+            prevTbVis = '';
+            if ~isempty(obj.SceneAxes) && isgraphics(obj.SceneAxes) && ~isempty(obj.SceneAxes.Toolbar)
+                prevTbVis = char(obj.SceneAxes.Toolbar.Visible);
+                obj.SceneAxes.Toolbar.Visible = 'off';
+            end
+            tbGuard = onCleanup(@() obj.restoreSceneToolbar(prevTbVis));
             videoInfo = obj.Recorder.exportVideo(outFilePath, 'App', obj, varargin{:});
         end
 
@@ -471,7 +550,7 @@ classdef App < handle
             obj.Conn = connect_robot( ...
                 'NodeName', nodeName, ...
                 'CmdTopic', obj.CmdTopic, ...
-                'HeartbeatHz', 5.0, ...
+                'HeartbeatHz', 2.0, ...
                 'WaitForFirstMessage', false, ...
                 'EnableServices', true, ...
                 'JointCallback', @(msg) obj.onJointStateCallback(msg), ...
@@ -484,12 +563,18 @@ classdef App < handle
 
         function teardownActiveConnections(obj)
             if obj.HasConn
-                try, obj.Conn.close(); catch, end
+                try
+                    obj.Conn.close();
+                catch
+                end
                 obj.Conn = struct();
                 obj.HasConn = false;
             end
             if obj.HasMock
-                try, obj.MockSim.stop(); catch, end
+                try
+                    obj.MockSim.stop();
+                catch
+                end
                 obj.MockSim = struct();
                 obj.HasMock = false;
             end
@@ -505,6 +590,19 @@ classdef App < handle
             obj.Health.onHeartbeatEchoMsg(msg, obj.Conn.getHeartbeatMonoSec());
         end
 
+        function pumpCooperativeFrame(obj)
+            if obj.IsClosed || obj.IsReconfiguring || isempty(obj.RenderTimer) || ~isvalid(obj.RenderTimer)
+                return;
+            end
+            if strcmp(obj.RenderTimer.Running, 'on')
+                obj.onRenderTimerTickSafe(obj.RenderTimer.Period * 1000.0);
+            end
+        end
+
+        function clearEvaluatingSafety(obj)
+            obj.IsEvaluatingSafety = false;
+        end
+
         function onRenderTimerTickSafe(obj, nominalPeriodMs)
             try
                 obj.onRenderTimerTick(nominalPeriodMs);
@@ -517,24 +615,31 @@ classdef App < handle
             if obj.IsClosed || obj.IsReconfiguring || isempty(obj.Figure) || ~isgraphics(obj.Figure)
                 return;
             end
+            % Coalescence anti-avalanche : absorbe les micro-collisions de callbacks (< 5 ms) sans jeter l'image,
+            % tout en ignorant instantanément (< 5 ms fin-début) tout tick accumulé en rafale.
+            if obj.HasLastFrameEnd && (toc(obj.LastFrameEndMono) * 1000.0) < 5.0
+                return;
+            end
             tFrameStart = tic;
             obj.TickCounter = obj.TickCounter + uint64(1);
 
             if strcmp(obj.Mode, 'replay')
                 dtWall = toc(obj.LastReplayWallMono);
                 obj.LastReplayWallMono = tic;
-                [qR, dqR, qD, tCur] = obj.Recorder.stepPlayback(dtWall, true);
-                obj.Buffer.pushDirectSample(obj.Buffer.nowMonoSec(), qR, dqR, qD);
-                if all(isfinite(qD))
-                    obj.Renderer.setCommandGhostPose(qD, true);
-                end
-                if mod(obj.TickCounter, 4) == 0
-                    if isgraphics(obj.ReplaySlider)
-                        obj.ReplaySlider.Limits = [0, max(0.1, obj.Recorder.DurationSec)];
-                        obj.ReplaySlider.Value = min(obj.ReplaySlider.Limits(2), max(0, tCur));
+                if obj.Recorder.IsPlaying
+                    [qR, dqR, qD, tCur] = obj.Recorder.stepPlayback(dtWall, true);
+                    obj.Buffer.pushDirectSample(obj.Buffer.nowMonoSec(), qR, dqR, qD);
+                    if all(isfinite(qD))
+                        obj.Renderer.setCommandGhostPose(qD, true);
                     end
-                    if isgraphics(obj.ReplayTimeLabel)
-                        setTextIfChanged(obj.ReplayTimeLabel, sprintf('%05.2f / %05.2f s', tCur, obj.Recorder.DurationSec));
+                    if mod(obj.TickCounter, 4) == 0
+                        if isgraphics(obj.ReplaySlider)
+                            obj.ReplaySlider.Limits = [0, max(0.1, obj.Recorder.DurationSec)];
+                            obj.ReplaySlider.Value = min(obj.ReplaySlider.Limits(2), max(0, tCur));
+                        end
+                        if isgraphics(obj.ReplayTimeLabel)
+                            setTextIfChanged(obj.ReplayTimeLabel, sprintf('%05.2f / %05.2f s', tCur, obj.Recorder.DurationSec));
+                        end
                     end
                 end
             end
@@ -573,28 +678,27 @@ classdef App < handle
                 end
             end
 
-            % Rafraîchissement 10 Hz uniquement sur l'onglet actif (zéro travail CEF sur onglets masqués)
+            % Découplage strict des phases lentes sur des ticks disjoints (aucun cumul sur un même tick)
             activeTab = obj.RightTabs.SelectedTab;
-            if mod(obj.TickCounter, 3) == 0 && snap.HasData
+            phase15 = mod(obj.TickCounter, 15);
+            if mod(obj.TickCounter, 6) == 1 && snap.HasData
                 if activeTab == obj.TabJoints
                     obj.updateGaugesAndCurves(snap.QReal);
                 else
-                    histTcp = obj.Buffer.recentHistory(10.0, 120);
+                    histTcp = obj.Buffer.recentHistory(10.0, 90);
                     if ~isempty(histTcp.TimeRelSec)
-                        obj.Renderer.updateTcpTraces(histTcp.TcpReal, histTcp.CmdTcpPath);
+                        obj.Renderer.updateRealTcpTrace(histTcp.TcpReal);
                     end
                 end
-            end
-
-            % Rafraîchissement 2,5 Hz du synoptique passerelle et de l'onglet Diagnostic (si sélectionné)
-            if mod(obj.TickCounter, 12) == 0
+            elseif phase15 == 3
                 obj.refreshBannerAndHealth();
-                if activeTab == obj.TabDiag
-                    obj.updateDiagnosticsWidgets();
-                end
+            elseif phase15 == 9 && activeTab == obj.TabDiag
+                obj.updateDiagnosticsWidgets();
             end
 
             renderMs = toc(tFrameStart) * 1000.0;
+            obj.LastFrameEndMono = tic;
+            obj.HasLastFrameEnd = true;
             obj.Health.recordFramePerformance(renderMs, displayLatMs, nominalPeriodMs);
         end
 
@@ -604,60 +708,60 @@ classdef App < handle
 
             obj.Figure = uifigure( ...
                 'Name', 'NedTwin | Supervision et Commande ROS 1 / ROS 2 - Polytech Lille', ...
-                'Position', [50, 40, 1440, 840], ...
+                'Position', [30, 30, 1260, 690], ...
                 'Color', [0.068, 0.082, 0.106], ...
                 'Visible', visStr, ...
                 'CloseRequestFcn', @(~, ~) obj.close());
 
             obj.MainGrid = uigridlayout(obj.Figure, [4, 2]);
-            obj.MainGrid.RowHeight = {50, 32, '1x', 28};
-            obj.MainGrid.ColumnWidth = {'1.20x', '1x'};
-            obj.MainGrid.Padding = [10 8 10 8];
-            obj.MainGrid.RowSpacing = 6;
-            obj.MainGrid.ColumnSpacing = 10;
+            obj.MainGrid.RowHeight = {44, 28, '1x', 24};
+            obj.MainGrid.ColumnWidth = {'1.02x', '1x'};
+            obj.MainGrid.Padding = [8 6 8 6];
+            obj.MainGrid.RowSpacing = 5;
+            obj.MainGrid.ColumnSpacing = 8;
             obj.MainGrid.BackgroundColor = [0.068, 0.082, 0.106];
 
             % Barre de commande supérieure
             topBar = uigridlayout(obj.MainGrid, [1, 5]);
             topBar.Layout.Row = 1;
             topBar.Layout.Column = [1 2];
-            topBar.ColumnWidth = {'1.30x', 180, 195, '1.15x', 195};
+            topBar.ColumnWidth = {188, 152, 156, '1x', 156};
             topBar.Padding = [10 4 10 4];
             topBar.ColumnSpacing = 8;
             topBar.BackgroundColor = [0.098, 0.118, 0.152];
 
             uilabel(topBar, ...
-                'Text', 'NEDTWIN  |  SUPERVISION ROS 1 / ROS 2', ...
-                'FontName', 'Segoe UI', 'FontSize', 14, 'FontWeight', 'bold', ...
+                'Text', 'NEDTWIN | ROS 1 / ROS 2', ...
+                'FontName', 'Segoe UI', 'FontSize', 13, 'FontWeight', 'bold', ...
                 'FontColor', [0.93, 0.96, 0.99]);
 
             obj.ModeDropdown = uidropdown(topBar, ...
-                'Items', {'Mode : MOCK (Local)', 'Mode : LIVE (RPi 4)', 'Mode : REPLAY (Hors ligne)'}, ...
+                'Items', {'MOCK (Local)', 'LIVE (RPi 4)', 'REPLAY (Hors ligne)'}, ...
                 'ItemsData', {'MOCK', 'LIVE', 'REPLAY'}, ...
                 'Value', 'MOCK', ...
-                'FontName', 'Segoe UI', 'FontSize', 11, 'FontWeight', 'bold', ...
+                'FontName', 'Segoe UI', 'FontSize', 10.5, 'FontWeight', 'bold', ...
                 'BackgroundColor', [0.155, 0.185, 0.232], ...
                 'FontColor', [0.95, 0.97, 1.00], ...
                 'ValueChangedFcn', @(src, ~) obj.switchMode(lower(src.Value)));
 
             obj.ModelDropdown = uidropdown(topBar, ...
-                'Items', {'Modèle : Niryo Ned 1', 'Modèle : Niryo Ned 2', 'Modèle : Universal UR5e', 'Modèle : URDF externe...'}, ...
+                'Items', {'Niryo Ned 1', 'Niryo Ned 2', 'Universal UR5e', 'URDF externe...'}, ...
                 'ItemsData', {'ned', 'ned2', 'ur5e', 'custom'}, ...
                 'Value', obj.ModelKey, ...
-                'FontName', 'Segoe UI', 'FontSize', 11, ...
+                'FontName', 'Segoe UI', 'FontSize', 10.5, ...
                 'BackgroundColor', [0.155, 0.185, 0.232], ...
                 'FontColor', [0.95, 0.97, 1.00], ...
                 'ValueChangedFcn', @(src, ~) obj.switchModel(src.Value));
 
             obj.PerfBadgeLabel = uilabel(topBar, ...
                 'Text', 'Cadence : N/A | Rendu : N/A | RAM : +0 Mo', ...
-                'FontName', 'Consolas', 'FontSize', 10.5, ...
+                'FontName', 'Consolas', 'FontSize', 10, ...
                 'HorizontalAlignment', 'right', ...
                 'FontColor', [0.76, 0.84, 0.94]);
 
             obj.EstopButton = uibutton(topBar, 'push', ...
                 'Text', 'ARRÊT D''URGENCE', ...
-                'FontName', 'Segoe UI', 'FontSize', 12, 'FontWeight', 'bold', ...
+                'FontName', 'Segoe UI', 'FontSize', 11, 'FontWeight', 'bold', ...
                 'BackgroundColor', [0.78, 0.12, 0.12], ...
                 'FontColor', [1.00, 1.00, 1.00], ...
                 'Tooltip', 'Appelle immédiatement /gateway/ned/stop et fige les consignes', ...
@@ -666,7 +770,7 @@ classdef App < handle
             % Bannière d'état opérationnel
             obj.HeaderBannerLabel = uilabel(obj.MainGrid, ...
                 'Text', '  ÉTAT SYSTÈME : INITIALISATION EN COURS', ...
-                'FontName', 'Segoe UI', 'FontSize', 11.5, 'FontWeight', 'bold', ...
+                'FontName', 'Segoe UI', 'FontSize', 10.5, 'FontWeight', 'bold', ...
                 'FontColor', [0.96, 0.98, 1.00], ...
                 'BackgroundColor', [0.12, 0.34, 0.22]);
             obj.HeaderBannerLabel.Layout.Row = 2;
@@ -676,7 +780,7 @@ classdef App < handle
             leftPanel = uigridlayout(obj.MainGrid, [3, 1]);
             leftPanel.Layout.Row = 3;
             leftPanel.Layout.Column = 1;
-            leftPanel.RowHeight = {'1x', 32, 36};
+            leftPanel.RowHeight = {'1x', 28, 32};
             leftPanel.Padding = [4 4 4 4];
             leftPanel.RowSpacing = 4;
             leftPanel.BackgroundColor = [0.088, 0.106, 0.138];
@@ -686,70 +790,70 @@ classdef App < handle
 
             camBar = uigridlayout(leftPanel, [1, 7]);
             camBar.Layout.Row = 2;
-            camBar.ColumnWidth = {64, 52, 52, 60, 102, 108, '1x'};
+            camBar.ColumnWidth = {56, 42, 42, 50, 88, 94, '1x'};
             camBar.Padding = [2 2 2 2];
-            camBar.ColumnSpacing = 5;
+            camBar.ColumnSpacing = 4;
             camBar.BackgroundColor = [0.088, 0.106, 0.138];
 
             btnSlate = [0.160, 0.192, 0.242];
-            uibutton(camBar, 'Text', 'Vue ISO', 'FontName', 'Segoe UI', 'FontSize', 10, ...
+            uibutton(camBar, 'Text', 'Vue ISO', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.Renderer.setCameraPreset('iso'));
-            uibutton(camBar, 'Text', 'Face', 'FontName', 'Segoe UI', 'FontSize', 10, ...
+            uibutton(camBar, 'Text', 'Face', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.Renderer.setCameraPreset('front'));
-            uibutton(camBar, 'Text', 'Côté', 'FontName', 'Segoe UI', 'FontSize', 10, ...
+            uibutton(camBar, 'Text', 'Côté', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.Renderer.setCameraPreset('side'));
-            uibutton(camBar, 'Text', 'Dessus', 'FontName', 'Segoe UI', 'FontSize', 10, ...
+            uibutton(camBar, 'Text', 'Dessus', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.Renderer.setCameraPreset('top'));
 
             obj.FramesCheck = uicheckbox(camBar, ...
                 'Text', 'Repères XYZ', 'Value', true, ...
-                'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'FontColor', [0.85 0.90 0.96], ...
                 'ValueChangedFcn', @(src, ~) obj.Renderer.setShowFrames(src.Value));
 
             obj.WorkspaceCheck = uicheckbox(camBar, ...
                 'Text', 'Enveloppe 3D', 'Value', false, ...
-                'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'FontColor', [0.85 0.90 0.96], ...
                 'Tooltip', 'Affiche l''enveloppe de travail atteignable mise en cache (.mat hors Git)', ...
                 'ValueChangedFcn', @(src, ~) obj.onToggleWorkspaceEnvelope(src.Value));
 
-            uilabel(camBar, 'Text', 'Réel : STL | Consigne : Bleu | Sim. : Orange', ...
-                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
+            uilabel(camBar, 'Text', 'STL | Bleu: cons. | Or.: sim.', ...
+                'FontName', 'Segoe UI', 'FontSize', 9, ...
                 'HorizontalAlignment', 'right', 'FontColor', [0.68 0.78 0.90]);
 
             % Barre Enregistreur (.mat / .csv / .mp4 / .gif PC Windows) et commandes REPLAY (x0.25 à x4.0)
             flightBar = uigridlayout(leftPanel, [1, 7]);
             flightBar.Layout.Row = 3;
-            flightBar.ColumnWidth = {118, 76, 102, 68, '1x', 72, 118};
+            flightBar.ColumnWidth = {108, 60, 90, 58, '1x', 58, 92};
             flightBar.Padding = [4 2 4 2];
-            flightBar.ColumnSpacing = 5;
+            flightBar.ColumnSpacing = 4;
             flightBar.BackgroundColor = [0.098, 0.118, 0.152];
 
             uibutton(flightBar, 'Text', 'Exporter .mat/.csv', ...
-                'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', [0.15 0.30 0.42], 'FontColor', 'w', ...
                 'Tooltip', 'Exporte le buffer circulaire en .mat et .csv sur le PC Windows (0 octet sur RPi)', ...
                 'ButtonPushedFcn', @(~, ~) obj.onQuickSaveSession());
 
             uibutton(flightBar, 'Text', 'Ouvrir...', ...
-                'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnSlate, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onLoadSessionDialog());
 
             uibutton(flightBar, 'Text', 'Vidéo MP4/GIF', ...
-                'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', [0.16 0.25 0.35], 'FontColor', 'w', ...
                 'Tooltip', 'Exporte la session en vidéo MPEG-4 (.mp4) ou animation (.gif)', ...
                 'ButtonPushedFcn', @(~, ~) obj.onExportVideoDialog());
 
             obj.PlayPauseBtn = uibutton(flightBar, 'push', ...
                 'Text', 'Lecture', ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, 'FontWeight', 'bold', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
                 'BackgroundColor', [0.18 0.24 0.33], 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onToggleReplayPlay());
 
@@ -762,27 +866,28 @@ classdef App < handle
                 'Items', {'x0.25', 'x0.5', 'x1.0', 'x2.0', 'x4.0'}, ...
                 'ItemsData', {0.25, 0.5, 1.0, 2.0, 4.0}, ...
                 'Value', 1.0, ...
-                'FontName', 'Consolas', 'FontSize', 10.5, ...
+                'FontName', 'Consolas', 'FontSize', 9.5, ...
                 'BackgroundColor', [0.155 0.185 0.232], 'FontColor', 'w', ...
                 'ValueChangedFcn', @(src, ~) obj.Recorder.setSpeedFactor(double(src.Value)));
 
             obj.ReplayTimeLabel = uilabel(flightBar, ...
                 'Text', sprintf('00.00 / %05.2f s', obj.Recorder.DurationSec), ...
-                'FontName', 'Consolas', 'FontSize', 10.5, ...
+                'FontName', 'Consolas', 'FontSize', 9.5, ...
                 'HorizontalAlignment', 'right', 'FontColor', [0.85 0.90 0.98]);
 
             % Colonne droite : Synoptique Passerelle (haut) et onglets d'ingénierie (bas)
             rightCol = uigridlayout(obj.MainGrid, [2, 1]);
             rightCol.Layout.Row = 3;
             rightCol.Layout.Column = 2;
-            rightCol.RowHeight = {132, '1x'};
+            rightCol.RowHeight = {114, '1x'};
             rightCol.Padding = [0 0 0 0];
-            rightCol.RowSpacing = 6;
+            rightCol.RowSpacing = 5;
             rightCol.BackgroundColor = [0.068, 0.082, 0.106];
 
             obj.buildGatewaySynoptic(rightCol);
 
-            obj.RightTabs = uitabgroup(rightCol);
+            obj.RightTabs = uitabgroup(rightCol, ...
+                'SelectionChangedFcn', @(~, ~) obj.onRightTabSelectionChanged());
             obj.RightTabs.Layout.Row = 2;
 
             obj.buildTabJoints();
@@ -791,7 +896,7 @@ classdef App < handle
 
             % Barre d'état inférieure
             obj.StatusFooterLabel = uilabel(obj.MainGrid, ...
-                'Text', '  Système prêt.', 'FontName', 'Segoe UI', 'FontSize', 11, ...
+                'Text', '  Système prêt.', 'FontName', 'Segoe UI', 'FontSize', 10, ...
                 'FontColor', [0.78, 0.86, 0.95], ...
                 'BackgroundColor', [0.085, 0.102, 0.132]);
             obj.StatusFooterLabel.Layout.Row = 4;
@@ -801,28 +906,29 @@ classdef App < handle
         function buildGatewaySynoptic(obj, parentGrid)
             gwBox = uigridlayout(parentGrid, [3, 1]);
             gwBox.Layout.Row = 1;
-            gwBox.RowHeight = {20, 74, 26};
-            gwBox.Padding = [8 4 8 4];
-            gwBox.RowSpacing = 4;
+            gwBox.RowHeight = {18, 60, 24};
+            gwBox.Padding = [6 3 6 3];
+            gwBox.RowSpacing = 3;
             gwBox.BackgroundColor = [0.098, 0.118, 0.152];
 
             hdrRow = uigridlayout(gwBox, [1, 2]);
             hdrRow.Layout.Row = 1;
-            hdrRow.ColumnWidth = {'1.25x', '1x'};
+            hdrRow.ColumnWidth = {295, '1x'};
             hdrRow.Padding = [0 0 0 0];
+            hdrRow.ColumnSpacing = 6;
             hdrRow.BackgroundColor = [0.098, 0.118, 0.152];
 
-            uilabel(hdrRow, 'Text', 'SYNOPTIQUE PASSERELLE : Ned (ROS 1) > Pont RPi 4 > Fast DDS > MATLAB', ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, 'FontWeight', 'bold', ...
+            uilabel(hdrRow, 'Text', 'PASSERELLE : Ned > RPi 4 > Fast DDS > MATLAB', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
                 'FontColor', [0.92 0.96 1.00]);
             obj.GwRttSummaryLabel = uilabel(hdrRow, ...
-                'Text', 'RTT : N/A | Pertes : 0.0 %', ...
-                'FontName', 'Consolas', 'FontSize', 10.5, ...
+                'Text', 'RTT: N/A | Pertes: 0.0 % | Dom 42', ...
+                'FontName', 'Consolas', 'FontSize', 9.5, ...
                 'HorizontalAlignment', 'right', 'FontColor', [0.74 0.86 0.96]);
 
             cardsRow = uigridlayout(gwBox, [1, 7]);
             cardsRow.Layout.Row = 2;
-            cardsRow.ColumnWidth = {'1x', 16, '1x', 16, '1x', 16, '1x'};
+            cardsRow.ColumnWidth = {'1x', 12, '1x', 12, '1x', 12, '1x'};
             cardsRow.Padding = [0 0 0 0];
             cardsRow.ColumnSpacing = 2;
             cardsRow.BackgroundColor = [0.098, 0.118, 0.152];
@@ -835,22 +941,22 @@ classdef App < handle
                 colPos = 2 * s - 1;
                 card = uigridlayout(cardsRow, [2, 1]);
                 card.Layout.Column = colPos;
-                card.RowHeight = {24, '1x'};
-                card.Padding = [6 4 6 4];
+                card.RowHeight = {20, '1x'};
+                card.Padding = [5 3 5 3];
                 card.RowSpacing = 1;
                 card.BackgroundColor = [0.15, 0.18, 0.23];
                 obj.GwStagePanels(s) = card;
 
                 obj.GwStageTitleLabels(s) = uilabel(card, ...
-                    'Text', initTitles{s}, 'FontName', 'Segoe UI', 'FontWeight', 'bold', 'FontSize', 10.5, ...
+                    'Text', initTitles{s}, 'FontName', 'Segoe UI', 'FontWeight', 'bold', 'FontSize', 9.5, ...
                     'FontColor', [0.98 0.99 1.00]);
                 obj.GwStageDetailLabels(s) = uilabel(card, ...
-                    'Text', 'Initialisation...', 'FontName', 'Segoe UI', 'FontSize', 9.5, 'WordWrap', 'on', ...
+                    'Text', 'Initialisation...', 'FontName', 'Segoe UI', 'FontSize', 8.5, 'WordWrap', 'on', ...
                     'FontColor', [0.86 0.92 0.98]);
 
                 if s < 4
                     arr = uilabel(cardsRow, 'Text', '>', 'FontName', 'Consolas', ...
-                        'FontSize', 13, 'FontWeight', 'bold', ...
+                        'FontSize', 11, 'FontWeight', 'bold', ...
                         'HorizontalAlignment', 'center', 'FontColor', [0.52 0.68 0.86]);
                     arr.Layout.Column = colPos + 1;
                 end
@@ -859,24 +965,24 @@ classdef App < handle
             % Barre d'actions Couche 2 Niryo Ned (std_srvs/Trigger et SetBool, zéro ros2genmsg)
             c2Bar = uigridlayout(gwBox, [1, 4]);
             c2Bar.Layout.Row = 3;
-            c2Bar.ColumnWidth = {'1.3x', 125, 165, 125};
+            c2Bar.ColumnWidth = {'1x', 106, 134, 102};
             c2Bar.Padding = [0 0 0 0];
-            c2Bar.ColumnSpacing = 6;
+            c2Bar.ColumnSpacing = 5;
             c2Bar.BackgroundColor = [0.098, 0.118, 0.152];
 
-            uilabel(c2Bar, 'Text', 'Services Couche 2 (std_srvs, sans ros2genmsg) :', ...
-                'FontName', 'Segoe UI', 'FontSize', 10, 'FontColor', [0.72 0.80 0.90]);
+            uilabel(c2Bar, 'Text', 'Services Couche 2 (std_srvs) :', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontColor', [0.72 0.80 0.90]);
             uibutton(c2Bar, 'Text', 'Calibrer axes', ...
-                'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', [0.165 0.205 0.265], 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onCalibrateClicked());
             obj.LearningToggleBtn = uibutton(c2Bar, 'state', ...
                 'Text', 'Couple libre : OFF', 'Value', false, ...
-                'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', [0.165 0.205 0.265], 'FontColor', 'w', ...
                 'ValueChangedFcn', @(src, ~) obj.onLearningModeToggled(src.Value));
             uibutton(c2Bar, 'Text', 'Effacer traces', ...
-                'FontName', 'Segoe UI', 'FontSize', 10, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', [0.165 0.195 0.245], 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.Renderer.updateTcpTraces([], []));
         end
@@ -886,33 +992,33 @@ classdef App < handle
                 'BackgroundColor', [0.088, 0.106, 0.138]);
 
             dGrid = uigridlayout(obj.TabDiag, [3, 1]);
-            dGrid.RowHeight = {152, '1x', '0.95x'};
-            dGrid.Padding = [6 6 6 6];
-            dGrid.RowSpacing = 6;
+            dGrid.RowHeight = {120, '1x', '1x'};
+            dGrid.Padding = [5 4 5 4];
+            dGrid.RowSpacing = 4;
             dGrid.BackgroundColor = [0.088, 0.106, 0.138];
 
             % Tableau synthétique RMS / Max / Temps d'établissement par axe et TCP
             tblGrid = uigridlayout(dGrid, [8, 1]);
             tblGrid.Layout.Row = 1;
             tblGrid.RowHeight = repmat({'1x'}, 1, 8);
-            tblGrid.Padding = [8 4 8 4];
+            tblGrid.Padding = [6 3 6 3];
             tblGrid.RowSpacing = 1;
             tblGrid.BackgroundColor = [0.098, 0.118, 0.152];
 
             uilabel(tblGrid, ...
-                'Text', 'Axe       | Écart actuel   | Erreur RMS     | Erreur Crête   | Établissement (1°)', ...
-                'FontName', 'Consolas', 'FontSize', 10, 'FontWeight', 'bold', ...
+                'Text', 'Axe    | Écart      | RMS        | Crête      | Étab. (1°)', ...
+                'FontName', 'Consolas', 'FontSize', 9.5, 'FontWeight', 'bold', ...
                 'FontColor', [0.72 0.86 0.98]);
 
             obj.DiagRowLabels = gobjects(7, 1);
             for r = 1:7
                 if r <= 6
-                    tag = sprintf('Axe J%d    |      N/A       |      N/A       |      N/A       |      N/A', r);
+                    tag = sprintf('Axe J%d |    N/A     |    N/A     |    N/A     |    N/A', r);
                 else
-                    tag = 'TCP 3D    |   (norme mm)   |      N/A       |      N/A       |   Trace 3D';
+                    tag = 'TCP 3D | Trace cyan |    N/A     |    N/A     | Trace 3D';
                 end
                 obj.DiagRowLabels(r) = uilabel(tblGrid, ...
-                    'Text', tag, 'FontName', 'Consolas', 'FontSize', 10, ...
+                    'Text', tag, 'FontName', 'Consolas', 'FontSize', 9.2, ...
                     'FontColor', [0.88 0.93 0.98]);
             end
 
@@ -923,15 +1029,16 @@ classdef App < handle
             eax = obj.ErrorPlotAxes;
             hold(eax, 'on');
             grid(eax, 'on');
+            eax.FontSize = 8.5;
             eax.Color = [0.075, 0.098, 0.135];
             eax.XColor = [0.68, 0.75, 0.84];
             eax.YColor = [0.68, 0.75, 0.84];
             eax.GridColor = [0.25, 0.31, 0.40];
             eax.XLim = [-10, 0];
-            xlabel(eax, 'Temps relatif (s)');
-            ylabel(eax, 'Erreur (deg)');
-            title(eax, 'Erreur de Suivi Consigne - Réel (bande établissement ±1°)', ...
-                'Color', [0.90 0.94 0.99], 'FontSize', 10, 'FontWeight', 'bold');
+            xlabel(eax, 'Temps relatif (s)', 'FontSize', 8.5);
+            ylabel(eax, 'Erreur (deg)', 'FontSize', 8.5);
+            title(eax, 'Erreur de Suivi Consigne - Réel (bande ±1°)', ...
+                'Color', [0.90 0.94 0.99], 'FontSize', 9.5, 'FontWeight', 'bold');
             line(eax, [-10 0], [1 1], 'Color', [0.45 0.75 0.55], 'LineStyle', '--');
             line(eax, [-10 0], [-1 -1], 'Color', [0.45 0.75 0.55], 'LineStyle', '--');
 
@@ -951,15 +1058,16 @@ classdef App < handle
             hax = obj.HistAxes;
             hold(hax, 'on');
             grid(hax, 'on');
+            hax.FontSize = 8.5;
             hax.Color = [0.075, 0.098, 0.135];
             hax.XColor = [0.68, 0.75, 0.84];
             hax.YColor = [0.68, 0.75, 0.84];
             hax.GridColor = [0.25, 0.31, 0.40];
             hax.XLim = [0, 50];
-            xlabel(hax, 'Période inter-messages DDS (ms)');
-            ylabel(hax, 'Occurrences');
-            title(hax, 'Histogramme de Latence / Période /joint\_states (cible 20 ms @ 50 Hz)', ...
-                'Color', [0.90 0.94 0.99], 'FontSize', 10, 'FontWeight', 'bold');
+            xlabel(hax, 'Période inter-messages DDS (ms)', 'FontSize', 8.5);
+            ylabel(hax, 'Occ.', 'FontSize', 8.5);
+            title(hax, 'Histogramme Période /joint\_states (cible 20 ms @ 50 Hz)', ...
+                'Color', [0.90 0.94 0.99], 'FontSize', 9.5, 'FontWeight', 'bold');
             binsCenters = 1:2:49;
             obj.HistBarHandle = bar(hax, binsCenters, zeros(size(binsCenters)), 0.85, ...
                 'FaceColor', [0.22 0.66 0.88], 'EdgeColor', 'none');
@@ -971,16 +1079,16 @@ classdef App < handle
                 'BackgroundColor', [0.088, 0.106, 0.138]);
 
             jGrid = uigridlayout(obj.TabJoints, [2, 1]);
-            jGrid.RowHeight = {'1.05x', '1x'};
-            jGrid.Padding = [6 6 6 6];
-            jGrid.RowSpacing = 8;
+            jGrid.RowHeight = {'1.02x', '1x'};
+            jGrid.Padding = [5 4 5 4];
+            jGrid.RowSpacing = 5;
             jGrid.BackgroundColor = [0.088, 0.106, 0.138];
 
             gaugeSplit = uigridlayout(jGrid, [1, 2]);
             gaugeSplit.Layout.Row = 1;
-            gaugeSplit.ColumnWidth = {'1.3x', '1x'};
+            gaugeSplit.ColumnWidth = {'1.25x', '1x'};
             gaugeSplit.Padding = [2 2 2 2];
-            gaugeSplit.ColumnSpacing = 6;
+            gaugeSplit.ColumnSpacing = 4;
             gaugeSplit.BackgroundColor = [0.098, 0.118, 0.152];
 
             obj.GaugeAxes = uiaxes(gaugeSplit);
@@ -991,15 +1099,15 @@ classdef App < handle
             valGrid = uigridlayout(gaugeSplit, [6, 1]);
             valGrid.Layout.Column = 2;
             valGrid.RowHeight = repmat({'1x'}, 1, 6);
-            valGrid.Padding = [4 14 4 14];
+            valGrid.Padding = [4 10 4 10];
             valGrid.RowSpacing = 2;
             valGrid.BackgroundColor = [0.098, 0.118, 0.152];
 
             obj.GaugeValueLabels = gobjects(6, 1);
             for k = 1:6
                 obj.GaugeValueLabels(k) = uilabel(valGrid, ...
-                    'Text', sprintf('J%d :   0.0°  [N/A]', k), ...
-                    'FontName', 'Consolas', 'FontSize', 10.5, ...
+                    'Text', sprintf('J%d :   0.0° [N/A]', k), ...
+                    'FontName', 'Consolas', 'FontSize', 9.5, ...
                     'FontColor', [0.88, 0.93, 0.98]);
             end
 
@@ -1013,54 +1121,55 @@ classdef App < handle
                 'BackgroundColor', [0.088, 0.106, 0.138]);
 
             pGrid = uigridlayout(obj.TabPlanner, [5, 1]);
-            pGrid.RowHeight = {32, '1.15x', 66, 34, '1x'};
-            pGrid.Padding = [8 6 8 6];
-            pGrid.RowSpacing = 6;
+            pGrid.RowHeight = {26, 132, 50, 28, '1x'};
+            pGrid.Padding = [6 4 6 4];
+            pGrid.RowSpacing = 4;
             pGrid.BackgroundColor = [0.088, 0.106, 0.138];
 
             % Poses de référence et copie de la posture réelle
             poseBar = uigridlayout(pGrid, [1, 6]);
             poseBar.Layout.Row = 1;
-            poseBar.ColumnWidth = {'1x', '1x', '1x', '1x', '1.15x', '1.10x'};
+            poseBar.ColumnWidth = {'1x', '1x', '1x', '1x', '1.15x', '1.05x'};
             poseBar.Padding = [0 0 0 0];
-            poseBar.ColumnSpacing = 5;
+            poseBar.ColumnSpacing = 4;
             poseBar.BackgroundColor = [0.088, 0.106, 0.138];
 
             btnPose = [0.160, 0.192, 0.242];
-            uibutton(poseBar, 'Text', 'Zéro', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(poseBar, 'Text', 'Zéro', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnPose, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onApplyNamedPose('Zero'));
-            uibutton(poseBar, 'Text', 'Repos', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(poseBar, 'Text', 'Repos', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnPose, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onApplyNamedPose('Repos'));
-            uibutton(poseBar, 'Text', 'Observ.', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(poseBar, 'Text', 'Observ.', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnPose, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onApplyNamedPose('Observation'));
-            uibutton(poseBar, 'Text', 'Prise G.', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(poseBar, 'Text', 'Prise G.', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnPose, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onApplyNamedPose('PickGauche'));
-            uibutton(poseBar, 'Text', 'Copier réel', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(poseBar, 'Text', 'Copier réel', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', [0.16 0.28 0.38], 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onCaptureRealPose());
-            uibutton(poseBar, 'Text', 'Masquer sim.', 'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+            uibutton(poseBar, 'Text', 'Masquer', 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', btnPose, 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onHidePreview());
 
             % Curseurs articulaires 6 axes (deg)
             slidersGrid = uigridlayout(pGrid, [6, 3]);
             slidersGrid.Layout.Row = 2;
-            slidersGrid.ColumnWidth = {58, '1x', 82};
+            slidersGrid.ColumnWidth = {48, '1x', 76};
             slidersGrid.RowHeight = repmat({'1x'}, 1, 6);
-            slidersGrid.Padding = [6 4 6 4];
-            slidersGrid.RowSpacing = 3;
-            slidersGrid.ColumnSpacing = 8;
+            slidersGrid.Padding = [5 2 5 2];
+            slidersGrid.RowSpacing = 2;
+            slidersGrid.ColumnSpacing = 6;
             slidersGrid.BackgroundColor = [0.098, 0.118, 0.152];
 
             obj.TargetSliders = gobjects(6, 1);
             obj.TargetSpinners = gobjects(6, 1);
             for k = 1:6
                 uilabel(slidersGrid, 'Text', sprintf('Axe J%d', k), ...
-                    'FontName', 'Segoe UI', 'FontColor', [0.88 0.93 0.98], 'FontWeight', 'bold');
+                    'FontName', 'Segoe UI', 'FontSize', 9.5, ...
+                    'FontColor', [0.88 0.93 0.98], 'FontWeight', 'bold');
                 obj.TargetSliders(k) = uislider(slidersGrid, ...
                     'Limits', [-170, 170], 'Value', 0, ...
                     'MajorTicks', [], 'MinorTicks', [], ...
@@ -1069,7 +1178,7 @@ classdef App < handle
                 obj.TargetSpinners(k) = uispinner(slidersGrid, ...
                     'Limits', [-180, 180], 'Step', 2.0, 'Value', 0, ...
                     'ValueDisplayFormat', '%+.1f°', ...
-                    'FontName', 'Consolas', ...
+                    'FontName', 'Consolas', 'FontSize', 9.5, ...
                     'BackgroundColor', [0.14 0.17 0.22], 'FontColor', 'w', ...
                     'ValueChangedFcn', @(src, ~) obj.onJointSpinnerChanged(k, src.Value));
             end
@@ -1077,16 +1186,16 @@ classdef App < handle
             % Saisie cartésienne TCP (X, Y, Z mm et Roll, Pitch, Yaw deg) vers MGI (inverseKinematics)
             cartGrid = uigridlayout(pGrid, [2, 7]);
             cartGrid.Layout.Row = 3;
-            cartGrid.ColumnWidth = {'1x', '1x', '1x', '1x', '1x', '1x', 112};
-            cartGrid.RowHeight = {22, 32};
-            cartGrid.Padding = [6 3 6 3];
+            cartGrid.ColumnWidth = {'1x', '1x', '1x', '1x', '1x', '1x', 88};
+            cartGrid.RowHeight = {16, 26};
+            cartGrid.Padding = [4 2 4 2];
             cartGrid.RowSpacing = 2;
-            cartGrid.ColumnSpacing = 5;
+            cartGrid.ColumnSpacing = 3;
             cartGrid.BackgroundColor = [0.098, 0.118, 0.152];
 
-            cartHeaders = {'X (mm)', 'Y (mm)', 'Z (mm)', 'Roll (°)', 'Pitch (°)', 'Yaw (°)', 'Solveur MGI'};
+            cartHeaders = {'X (mm)', 'Y (mm)', 'Z (mm)', 'Roll (°)', 'Pitch (°)', 'Yaw (°)', 'MGI'};
             for c = 1:7
-                uilabel(cartGrid, 'Text', cartHeaders{c}, 'FontName', 'Segoe UI', 'FontSize', 10, ...
+                uilabel(cartGrid, 'Text', cartHeaders{c}, 'FontName', 'Segoe UI', 'FontSize', 9, ...
                     'FontColor', [0.74 0.84 0.96], 'HorizontalAlignment', 'center');
             end
             cartLims = [-900 900; -900 900; -50 1000; -180 180; -180 180; -180 180];
@@ -1095,50 +1204,50 @@ classdef App < handle
             for c = 1:6
                 obj.CartSpinners(c) = uispinner(cartGrid, ...
                     'Limits', cartLims(c, :), 'Step', cartSteps(c), 'Value', 0, ...
-                    'FontName', 'Consolas', ...
+                    'FontName', 'Consolas', 'FontSize', 9, ...
                     'BackgroundColor', [0.14 0.17 0.22], 'FontColor', 'w');
             end
-            uibutton(cartGrid, 'Text', 'Calculer MGI', ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, 'FontWeight', 'bold', ...
+            uibutton(cartGrid, 'Text', 'Calcul MGI', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
                 'BackgroundColor', [0.17 0.29 0.42], 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onSolveCartesianIk());
 
             % Loi horaire, durée, mode DryRun, simulation et exécution
             lawBar = uigridlayout(pGrid, [1, 5]);
             lawBar.Layout.Row = 4;
-            lawBar.ColumnWidth = {160, 115, 85, '1x', '1.12x'};
-            lawBar.Padding = [2 0 2 0];
-            lawBar.ColumnSpacing = 6;
+            lawBar.ColumnWidth = {122, 86, 86, '1x', '1.15x'};
+            lawBar.Padding = [0 0 0 0];
+            lawBar.ColumnSpacing = 4;
             lawBar.BackgroundColor = [0.088, 0.106, 0.138];
 
             obj.ProfileDropdown = uidropdown(lawBar, ...
-                'Items', {'Profil : Quintique C2', 'Profil : Trapézoïdal'}, ...
+                'Items', {'Quintique C2', 'Trapézoïdal'}, ...
                 'ItemsData', {'quintic', 'trapezoidal'}, ...
                 'Value', 'quintic', ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'BackgroundColor', [0.155 0.185 0.232], 'FontColor', 'w', ...
                 'ValueChangedFcn', @(~, ~) obj.refreshSafetyEvaluation());
 
             obj.DurationSpinner = uispinner(lawBar, ...
                 'Limits', [0.5, 20.0], 'Step', 0.5, 'Value', 2.5, ...
-                'ValueDisplayFormat', 'Durée %.1f s', ...
-                'FontName', 'Consolas', 'FontSize', 10.5, ...
+                'ValueDisplayFormat', '%.1f s', ...
+                'FontName', 'Consolas', 'FontSize', 9.5, ...
                 'BackgroundColor', [0.155 0.185 0.232], 'FontColor', 'w', ...
                 'ValueChangedFcn', @(~, ~) obj.refreshSafetyEvaluation());
 
             obj.DryRunCheck = uicheckbox(lawBar, ...
                 'Text', 'Test à blanc', 'Value', false, ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
                 'FontColor', [0.88 0.93 0.98], ...
                 'Tooltip', 'Valide la trajectoire par SafetyGate sans envoyer de mouvement au robot');
 
-            uibutton(lawBar, 'Text', 'Simuler (Orange)', ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, 'FontWeight', 'bold', ...
+            uibutton(lawBar, 'Text', 'Simuler', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
                 'BackgroundColor', [0.56 0.34 0.10], 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.startPreviewAnimation());
 
-            obj.SendBtn = uibutton(lawBar, 'Text', 'Exécuter consigne', ...
-                'FontName', 'Segoe UI', 'FontSize', 10.5, 'FontWeight', 'bold', ...
+            obj.SendBtn = uibutton(lawBar, 'Text', 'Exécuter', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
                 'BackgroundColor', [0.13 0.50 0.29], 'FontColor', 'w', ...
                 'Enable', 'off', ...
                 'ButtonPushedFcn', @(~, ~) obj.onSendButtonClicked());
@@ -1146,21 +1255,21 @@ classdef App < handle
             % Panneau Porte de Sécurité SafetyGate (5 contrôles explicites)
             safePanel = uigridlayout(pGrid, [6, 1]);
             safePanel.Layout.Row = 5;
-            safePanel.RowHeight = {22, '1x', '1x', '1x', '1x', '1x'};
-            safePanel.Padding = [8 4 8 4];
-            safePanel.RowSpacing = 2;
+            safePanel.RowHeight = {19, '1x', '1x', '1x', '1x', '1x'};
+            safePanel.Padding = [6 3 6 3];
+            safePanel.RowSpacing = 1;
             safePanel.BackgroundColor = [0.098, 0.118, 0.152];
 
             obj.SafetySummaryLabel = uilabel(safePanel, ...
                 'Text', 'PORTE DE SÉCURITÉ (SafetyGate) : évaluation en attente', ...
-                'FontName', 'Segoe UI', 'FontWeight', 'bold', 'FontSize', 11, ...
+                'FontName', 'Segoe UI', 'FontWeight', 'bold', 'FontSize', 10, ...
                 'FontColor', [0.95 0.97 1.00]);
 
             obj.SafetyCheckLabels = gobjects(5, 1);
             for c = 1:5
                 obj.SafetyCheckLabels(c) = uilabel(safePanel, ...
                     'Text', sprintf('  [ATTENTE] Contrôle %d', c), ...
-                    'FontName', 'Consolas', 'FontSize', 10.5, 'FontColor', [0.82 0.88 0.95]);
+                    'FontName', 'Consolas', 'FontSize', 9.2, 'FontColor', [0.82 0.88 0.95]);
             end
         end
 
@@ -1190,9 +1299,38 @@ classdef App < handle
             obj.refreshSafetyEvaluation();
         end
 
-        function setTargetControlsRad(obj, qRad)
-            obj.IsUpdatingControls = true;
+        function setTargetControlsRad(obj, qRad, forceWidgetSync)
+            if nargin < 3
+                forceWidgetSync = false;
+            end
             qCol = double(qRad(:));
+            N = obj.ModelSpec.NumJoints;
+            if numel(qCol) < N
+                tmp = obj.ModelSpec.HomeConfig;
+                tmp(1:numel(qCol)) = qCol;
+                qCol = tmp;
+            elseif numel(qCol) > N
+                qCol = qCol(1:N);
+            end
+            obj.TargetGoalRad = qCol;
+
+            if ~forceWidgetSync && ~isempty(obj.RightTabs) && isgraphics(obj.RightTabs) ...
+                    && obj.RightTabs.SelectedTab ~= obj.TabPlanner
+                obj.PlannerControlsDirty = true;
+                return;
+            end
+            obj.syncPlannerWidgetsNow(qCol);
+        end
+
+        function flushPendingPlannerControls(obj)
+            if obj.PlannerControlsDirty && ~isempty(obj.TargetGoalRad)
+                obj.syncPlannerWidgetsNow(obj.TargetGoalRad);
+            end
+        end
+
+        function syncPlannerWidgetsNow(obj, qCol)
+            obj.IsUpdatingControls = true;
+            obj.PlannerControlsDirty = false;
             N = min(6, numel(qCol));
             qDeg = rad2deg(qCol(1:N));
             for k = 1:N
@@ -1212,7 +1350,24 @@ classdef App < handle
             obj.IsUpdatingControls = false;
         end
 
+        function onRightTabSelectionChanged(obj)
+            if isempty(obj.RightTabs) || ~isgraphics(obj.RightTabs)
+                return;
+            end
+            if obj.RightTabs.SelectedTab == obj.TabPlanner
+                obj.flushPendingPlannerControls();
+                obj.refreshSafetyEvaluation();
+            elseif obj.RightTabs.SelectedTab == obj.TabDiag
+                obj.updateDiagnosticsWidgets();
+            end
+        end
+
         function qGoalRad = readTargetControlsRad(obj)
+            if ~isempty(obj.TargetGoalRad) && numel(obj.TargetGoalRad) == obj.ModelSpec.NumJoints ...
+                    && obj.PlannerControlsDirty
+                qGoalRad = obj.TargetGoalRad;
+                return;
+            end
             qDeg = zeros(6, 1);
             for k = 1:6
                 qDeg(k) = double(obj.TargetSpinners(k).Value);
@@ -1224,6 +1379,7 @@ classdef App < handle
                 qGoalRad = obj.ModelSpec.HomeConfig;
                 qGoalRad(1:6) = deg2rad(qDeg);
             end
+            obj.TargetGoalRad = qGoalRad;
         end
 
         function onJointSliderChanged(obj, idx, valDeg)
@@ -1310,7 +1466,50 @@ classdef App < handle
             end
         end
 
+        function [plan, didRecompute] = getOrRefreshCurrentPlan(obj)
+            didRecompute = false;
+            snap = obj.Buffer.latestSnapshot();
+            if snap.HasData
+                qStartNow = snap.QReal;
+            else
+                qStartNow = obj.ModelSpec.HomeConfig;
+            end
+            qGoalNow = obj.readTargetControlsRad();
+            durNow = double(obj.DurationSpinner.Value);
+            profNow = lower(char(obj.ProfileDropdown.Value));
+            if startsWith(profNow, 'trap')
+                profNorm = 'trapezoidal';
+            else
+                profNorm = 'quintic';
+            end
+
+            cached = obj.Planner.LastPlan;
+            if ~isempty(cached) && isfield(cached, 'QGoal') && isfield(cached, 'Verdict') ...
+                    && isequal(size(cached.QGoal), size(qGoalNow)) ...
+                    && all(isfinite(cached.QGoal)) && all(isfinite(qGoalNow)) ...
+                    && max(abs(cached.QGoal - qGoalNow)) < 1e-5 ...
+                    && abs(cached.DurationSec - durNow) < 1e-5 ...
+                    && strcmp(cached.ProfileType, profNorm) ...
+                    && isequal(size(cached.QStart), size(qStartNow)) ...
+                    && max(abs(cached.QStart - qStartNow)) < 0.05
+                plan = cached;
+                return;
+            end
+            didRecompute = true;
+            plan = obj.refreshSafetyEvaluation();
+        end
+
         function plan = refreshSafetyEvaluation(obj)
+            if obj.IsEvaluatingSafety && ~isempty(obj.Planner.LastPlan)
+                plan = obj.Planner.LastPlan;
+                return;
+            end
+            obj.IsEvaluatingSafety = true;
+            evalGuard = onCleanup(@() obj.clearEvaluatingSafety());
+            if ~isempty(obj.SendBtn) && isgraphics(obj.SendBtn) && ~strcmp(obj.SendBtn.Enable, 'off')
+                obj.SendBtn.Enable = 'off';
+            end
+
             snap = obj.Buffer.latestSnapshot();
             if snap.HasData
                 qStart = snap.QReal;
@@ -1321,7 +1520,7 @@ classdef App < handle
             dur = double(obj.DurationSpinner.Value);
             prof = char(obj.ProfileDropdown.Value);
 
-            plan = obj.Planner.planJointTrajectory(qStart, qGoal, dur, prof, 50);
+            plan = obj.Planner.planJointTrajectory(qStart, qGoal, dur, prof, 20);
             verdict = plan.Verdict;
 
             % Afficher la cible sur le fantôme orange dès qu'on ajuste les curseurs
@@ -1330,38 +1529,42 @@ classdef App < handle
                 obj.Renderer.updateTcpTraces([], plan.TcpPath);
             end
 
-            for c = 1:5
-                chk = verdict.Checks(c);
-                if chk.Passed
-                    prefix = '[VALIDE] ';
-                    col = [0.36, 0.90, 0.56];
-                else
-                    prefix = '[REFUS]  ';
-                    col = [0.96, 0.42, 0.42];
+            plannerTabVisible = ~isempty(obj.RightTabs) && isgraphics(obj.RightTabs) ...
+                && obj.RightTabs.SelectedTab == obj.TabPlanner;
+            if plannerTabVisible
+                for c = 1:5
+                    chk = verdict.Checks(c);
+                    if chk.Passed
+                        prefix = '[VALIDE] ';
+                        col = [0.36, 0.90, 0.56];
+                    else
+                        prefix = '[REFUS]  ';
+                        col = [0.96, 0.42, 0.42];
+                    end
+                    if isgraphics(obj.SafetyCheckLabels(c))
+                        setTextIfChanged(obj.SafetyCheckLabels(c), [prefix chk.DetailFr]);
+                        setFgIfChanged(obj.SafetyCheckLabels(c), col);
+                    end
                 end
-                if isgraphics(obj.SafetyCheckLabels(c))
-                    obj.SafetyCheckLabels(c).Text = [prefix chk.DetailFr];
-                    obj.SafetyCheckLabels(c).FontColor = col;
-                end
-            end
 
-            if isgraphics(obj.SafetySummaryLabel)
-                obj.SafetySummaryLabel.Text = verdict.SummaryFr;
-                if verdict.IsAllowed
-                    obj.SafetySummaryLabel.FontColor = [0.40, 0.92, 0.60];
-                else
-                    obj.SafetySummaryLabel.FontColor = [0.98, 0.50, 0.44];
+                if isgraphics(obj.SafetySummaryLabel)
+                    setTextIfChanged(obj.SafetySummaryLabel, verdict.SummaryFr);
+                    if verdict.IsAllowed
+                        setFgIfChanged(obj.SafetySummaryLabel, [0.40, 0.92, 0.60]);
+                    else
+                        setFgIfChanged(obj.SafetySummaryLabel, [0.98, 0.50, 0.44]);
+                    end
                 end
             end
 
             % Verrouillage strict du bouton Exécuter tant que les 5 contrôles ne sont pas valides
             if isgraphics(obj.SendBtn)
                 if verdict.IsAllowed
-                    obj.SendBtn.Enable = 'on';
-                    obj.SendBtn.BackgroundColor = [0.13, 0.52, 0.30];
+                    if ~strcmp(obj.SendBtn.Enable, 'on'), obj.SendBtn.Enable = 'on'; end
+                    setBgIfChanged(obj.SendBtn, [0.13, 0.52, 0.30]);
                 else
-                    obj.SendBtn.Enable = 'off';
-                    obj.SendBtn.BackgroundColor = [0.22, 0.25, 0.30];
+                    if ~strcmp(obj.SendBtn.Enable, 'off'), obj.SendBtn.Enable = 'off'; end
+                    setBgIfChanged(obj.SendBtn, [0.22, 0.25, 0.30]);
                 end
             end
         end
@@ -1381,10 +1584,11 @@ classdef App < handle
             gax.YDir = 'reverse';
             gax.YTick = 1:N;
             gax.YTickLabel = arrayfun(@(i) sprintf('Axe %d', i), 1:N, 'UniformOutput', false);
-            gax.XTick = [-1, -0.85, 0, 0.85, 1];
-            gax.XTickLabel = {'Butée -', '-85%', 'Milieu', '+85%', 'Butée +'};
+            gax.XTick = [-1, 0, 1];
+            gax.XTickLabel = {'Butée -', 'Milieu', 'Butée +'};
+            gax.FontSize = 9;
             title(gax, 'Jauges Articulaires & Proximité Butées URDF', ...
-                'Color', [0.90 0.94 0.99], 'FontSize', 11, 'FontWeight', 'bold');
+                'Color', [0.90 0.94 0.99], 'FontSize', 10, 'FontWeight', 'bold');
 
             patch(gax, 'XData', [-1 -0.95 -0.95 -1], 'YData', [0.4 0.4 N+0.6 N+0.6], ...
                 'FaceColor', [0.75 0.16 0.16], 'FaceAlpha', 0.24, 'EdgeColor', 'none');
@@ -1487,7 +1691,9 @@ classdef App < handle
                     xRight = xLeft + 0.012;
                 end
                 obj.GaugeBarPatches(k).XData = [xLeft, xRight, xRight, xLeft];
-                obj.GaugeBarPatches(k).FaceColor = barCol;
+                if max(abs(double(obj.GaugeBarPatches(k).FaceColor) - barCol)) > 1e-3
+                    obj.GaugeBarPatches(k).FaceColor = barCol;
+                end
                 obj.GaugeMarkers(k).XData = uClamped;
 
                 setTextIfChanged(obj.GaugeValueLabels(k), sprintf('J%d: %+6.1f° [%+.0f°..%+.0f°]', ...
@@ -1495,14 +1701,14 @@ classdef App < handle
                 setFgIfChanged(obj.GaugeValueLabels(k), txtCol);
             end
 
-            hist = obj.Buffer.recentHistory(10.0, 220);
+            hist = obj.Buffer.recentHistory(10.0, 140);
             if ~isempty(hist.TimeRelSec)
                 qHistDeg = rad2deg(hist.QReal(1:N, :));
                 for k = 1:N
                     obj.JointCurveLines(k).XData = hist.TimeRelSec;
                     obj.JointCurveLines(k).YData = qHistDeg(k, :);
                 end
-                obj.Renderer.updateTcpTraces(hist.TcpReal, hist.CmdTcpPath);
+                obj.Renderer.updateRealTcpTrace(hist.TcpReal);
             end
         end
 
@@ -1550,8 +1756,17 @@ classdef App < handle
                 end
             end
             if ~isempty(obj.GwRttSummaryLabel) && isgraphics(obj.GwRttSummaryLabel)
-                setTextIfChanged(obj.GwRttSummaryLabel, sprintf('RTT: %s | Pertes: %.1f %% | Dom %d', ...
-                    rep.RttText, streamStats.DropPct, obj.DomainID));
+                if strcmp(obj.Mode, 'replay')
+                    setTextIfChanged(obj.GwRttSummaryLabel, 'Mode : REPLAY | Hors ligne (0 DDS)');
+                else
+                    if isfinite(rep.LastRttMs)
+                        rttShort = sprintf('%.1f ms', rep.LastRttMs);
+                    else
+                        rttShort = 'N/A';
+                    end
+                    setTextIfChanged(obj.GwRttSummaryLabel, sprintf('RTT: %s | Pertes: %.1f %% | Dom %d', ...
+                        rttShort, streamStats.DropPct, obj.DomainID));
+                end
             end
         end
 
@@ -1569,13 +1784,13 @@ classdef App < handle
                     else
                         tsStr = 'en cours';
                     end
-                    obj.DiagRowLabels(j).Text = sprintf('Axe J%d    |   %+7.2f°     |    %6.2f°     |    %6.2f°     |   %s', ...
+                    obj.DiagRowLabels(j).Text = sprintf('Axe J%d | %+7.2f°   |  %6.2f°   |  %6.2f°   | %s', ...
                         j, diag.CurrentErrorDeg(j), diag.RmsErrorDeg(j), diag.MaxErrorDeg(j), tsStr);
                 end
                 for j = (N + 1):6
-                    obj.DiagRowLabels(j).Text = sprintf('Axe J%d    |   inactif      |      N/A       |      N/A       |      N/A', j);
+                    obj.DiagRowLabels(j).Text = sprintf('Axe J%d | inactif    |    N/A     |    N/A     |    N/A', j);
                 end
-                obj.DiagRowLabels(7).Text = sprintf('TCP 3D    |   Trace cyan   |   %6.1f mm    |   %6.1f mm    |   Prévu: pointillé', ...
+                obj.DiagRowLabels(7).Text = sprintf('TCP 3D | Trace cyan | %6.1f mm  | %6.1f mm  | Pointillé', ...
                     diag.TcpRmsErrorMm, diag.TcpMaxErrorMm);
             end
 
@@ -1716,6 +1931,16 @@ classdef App < handle
             end
         end
 
+        function restoreSceneToolbar(obj, prevVis)
+            if ~isempty(prevVis) && ~obj.IsClosed && ~isempty(obj.SceneAxes) ...
+                    && isgraphics(obj.SceneAxes) && ~isempty(obj.SceneAxes.Toolbar)
+                try
+                    obj.SceneAxes.Toolbar.Visible = prevVis;
+                catch
+                end
+            end
+        end
+
         function onReplaySliderScrubbed(obj, tSec)
             if ~strcmp(obj.Mode, 'replay')
                 obj.switchMode('replay');
@@ -1731,16 +1956,16 @@ classdef App < handle
 
         function setFooterStatus(obj, txt, colorRgb)
             if ~isempty(obj.StatusFooterLabel) && isgraphics(obj.StatusFooterLabel)
-                obj.StatusFooterLabel.Text = ['  ' char(txt)];
+                setTextIfChanged(obj.StatusFooterLabel, ['  ' char(txt)]);
                 if nargin >= 3 && numel(colorRgb) == 3
-                    obj.StatusFooterLabel.FontColor = colorRgb;
+                    setFgIfChanged(obj.StatusFooterLabel, colorRgb);
                 end
             end
         end
 
         function applyLoadedModelSpec(obj, spec)
             obj.IsReconfiguring = true;
-            reconfGuard = onCleanup(@() obj.clearReconfiguring()); %#ok<NASGU>
+            reconfGuard = onCleanup(@() obj.clearReconfiguring());
             obj.ModelKey = spec.ModelKey;
             obj.ModelSpec = spec;
             obj.Buffer.setModelSpec(spec);
@@ -1755,9 +1980,9 @@ classdef App < handle
             obj.LastRenderedSeq = uint64(0);
             for r = 1:6
                 if r <= spec.NumJoints
-                    obj.DiagRowLabels(r).Text = sprintf('Axe J%d    |      N/A       |      N/A       |      N/A       |      N/A', r);
+                    obj.DiagRowLabels(r).Text = sprintf('Axe J%d |    N/A     |    N/A     |    N/A     |    N/A', r);
                 else
-                    obj.DiagRowLabels(r).Text = sprintf('Axe J%d    |   inactif      |      N/A       |      N/A       |      N/A', r);
+                    obj.DiagRowLabels(r).Text = sprintf('Axe J%d | inactif    |    N/A     |    N/A     |    N/A', r);
                 end
             end
             obj.setFooterStatus(sprintf('Modèle actif : %s (%d DDL, %s)', ...
@@ -1795,7 +2020,7 @@ classdef App < handle
         end
 
         function syncDropdownValue(~, dd, val)
-            if ~isempty(dd) && isgraphics(dd) && any(strcmp(dd.ItemsData, val))
+            if ~isempty(dd) && isgraphics(dd) && any(strcmp(dd.ItemsData, val)) && ~isequal(dd.Value, val)
                 dd.Value = val;
             end
         end
@@ -1809,20 +2034,22 @@ function u = normalizeToSpan(val, low, high)
 end
 
 function mb = readMatlabMemoryMb()
+%READMATLABMEMORYMB Lecture O(1) (< 0,05 ms) du WorkingSet processus sans parcourir la table virtuelle (évite le gel de memory()).
+    persistent cachedProc
     try
         if ispc
-            [usrView, ~] = memory;
-            mb = double(usrView.MemUsedMATLAB) / 1e6;
+            if isempty(cachedProc)
+                cachedProc = System.Diagnostics.Process.GetCurrentProcess();
+            else
+                cachedProc.Refresh();
+            end
+            mb = double(cachedProc.WorkingSet64) / (1024.0 * 1024.0);
         else
             mb = 0.0;
         end
     catch
         mb = 0.0;
     end
-end
-
-function s = ternaryPlay(isPlaying)
-    if isPlaying, s = 'Lecture'; else, s = 'Pause'; end
 end
 
 function col = stageLevelColor(lvl)

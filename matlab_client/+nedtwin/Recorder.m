@@ -353,7 +353,7 @@ classdef Recorder < handle
                 end
                 figTmp = figure('Visible', 'off', 'HandleVisibility', 'off', ...
                     'Color', [0.068, 0.082, 0.106], 'Position', [80, 80, 960, 540]);
-                figGuard = onCleanup(@() safeCloseFig(figTmp)); %#ok<NASGU>
+                figGuard = onCleanup(@() safeCloseFig(figTmp));
                 axTmp = axes('Parent', figTmp, 'Position', [0.06, 0.08, 0.88, 0.84]);
                 rendTmp = nedtwin.SceneRenderer(axTmp, spec);
                 if isfield(obj.Session, 'QDes') && ~isempty(obj.Session.QDes) && any(isfinite(obj.Session.QDes(:)))
@@ -379,7 +379,7 @@ classdef Recorder < handle
                 end
                 vw.FrameRate = fps;
                 open(vw);
-                vwGuard = onCleanup(@() safeCloseVideoWriter(vw)); %#ok<NASGU>
+                vwGuard = onCleanup(@() safeCloseVideoWriter(vw));
             end
 
             targetH = 0;
@@ -467,7 +467,7 @@ function writeFlightCsv(csvPath, sess)
     if fid < 0
         error('nedtwin:Recorder:CsvWriteError', 'Impossible d''écrire le fichier CSV : %s', csvPath);
     end
-    cleaner = onCleanup(@() fclose(fid)); %#ok<NASGU>
+    cleaner = onCleanup(@() fclose(fid));
 
     N = size(sess.QReal, 1);
     M = numel(sess.TimeSec);
@@ -533,13 +533,19 @@ end
 
 function safeCloseFig(h)
     if ~isempty(h) && isgraphics(h)
-        try, delete(h); catch, end
+        try
+            delete(h);
+        catch
+        end
     end
 end
 
 function safeCloseVideoWriter(vw)
     if ~isempty(vw)
-        try, close(vw); catch, end
+        try
+            close(vw);
+        catch
+        end
     end
 end
 
@@ -553,14 +559,17 @@ function rgb = captureFigureRgb(figHandle)
     catch
     end
     tmpPng = fullfile(tempdir, sprintf('nedtwin_frame_%d.png', randi(1e9)));
-    pngGuard = onCleanup(@() safeDeleteTmp(tmpPng)); %#ok<NASGU>
+    pngGuard = onCleanup(@() safeDeleteTmp(tmpPng));
     exportapp(figHandle, tmpPng);
     rgb = imread(tmpPng);
 end
 
 function safeDeleteTmp(p)
     if isfile(p)
-        try, delete(p); catch, end
+        try
+            delete(p);
+        catch
+        end
     end
 end
 

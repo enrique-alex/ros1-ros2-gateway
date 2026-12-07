@@ -39,7 +39,7 @@ classdef TestRecorderReplay < matlab.unittest.TestCase
             end
 
             outDir = fullfile(tempdir, sprintf('nedtwin_rec_test_%d', randi(1e6)));
-            dirGuard = onCleanup(@() safeRmDir(outDir)); %#ok<NASGU>
+            dirGuard = onCleanup(@() safeRmDir(outDir));
 
             rec = nedtwin.Recorder();
             files = rec.saveFromBuffer(buf, outDir, 'unit_test');
@@ -104,6 +104,9 @@ end
 
 function safeRmDir(d)
     if isfolder(d)
-        try, rmdir(d, 's'); catch, end
+        try
+            rmdir(d, 's');
+        catch
+        end
     end
 end

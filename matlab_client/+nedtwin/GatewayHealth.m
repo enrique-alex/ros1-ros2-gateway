@@ -239,6 +239,32 @@ classdef GatewayHealth < handle
             obj.LastTimerTickMono = NaN;
         end
 
+        function resetPerfCounters(obj)
+            obj.RenderMsRing(:) = NaN;
+            obj.DisplayLatRing(:) = NaN;
+            obj.FrameMonoRing(:) = NaN;
+            obj.PerfHead = 0;
+            obj.PerfCount = 0;
+            obj.RenderFps = 0.0;
+            obj.MeanRenderMs = 0.0;
+            obj.P95RenderMs = 0.0;
+            obj.MeanDisplayLatencyMs = NaN;
+            obj.P95DisplayLatencyMs = NaN;
+            obj.MaxUiBlockMs = 0.0;
+            obj.LastTimerTickMono = NaN;
+            obj.RttRingMs(:) = NaN;
+            obj.RttHead = 0;
+            obj.RttCount = 0;
+            if obj.HasRttEcho && isfinite(obj.LastRttMs) && obj.LastRttMs < 500.0
+                obj.RttRingMs(1) = obj.LastRttMs;
+                obj.RttHead = 1;
+                obj.RttCount = 1;
+                obj.P95RttMs = obj.LastRttMs;
+            else
+                obj.P95RttMs = NaN;
+            end
+        end
+
         function report = evaluate(obj, streamStats)
         %EVALUATE Synthétise l'état des 4 étages et le niveau global ('OK' | 'WARN' | 'ERROR').
             tNow = toc(obj.ClockRef);

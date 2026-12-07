@@ -158,8 +158,8 @@ classdef SceneRenderer < handle
             end
         end
 
-        function updateTcpTraces(obj, realTcpMat, plannedTcpMat)
-        %UPDATETCPTRACES Met à jour la trace 3D réelle (cyan) et la trace prévue/consigne (pointillé).
+        function updateRealTcpTrace(obj, realTcpMat)
+        %UPDATEREALTCPTRACE Met uniquement à jour la trace 3D réelle (cyan) sans toucher à la trace prévue.
             if ~isempty(obj.RealTcpLine) && isgraphics(obj.RealTcpLine)
                 if nargin >= 2 && ~isempty(realTcpMat) && size(realTcpMat, 1) == 3
                     obj.RealTcpLine.XData = realTcpMat(1, :);
@@ -171,6 +171,11 @@ classdef SceneRenderer < handle
                     obj.RealTcpLine.ZData = nan;
                 end
             end
+        end
+
+        function updateTcpTraces(obj, realTcpMat, plannedTcpMat)
+        %UPDATETCPTRACES Met à jour la trace 3D réelle (cyan) et la trace prévue/consigne (pointillé).
+            obj.updateRealTcpTrace(realTcpMat);
             if nargin >= 3 && ~isempty(obj.PlannedTcpLine) && isgraphics(obj.PlannedTcpLine)
                 if ~isempty(plannedTcpMat) && size(plannedTcpMat, 1) == 3
                     obj.PlannedTcpLine.XData = plannedTcpMat(1, :);
@@ -182,6 +187,19 @@ classdef SceneRenderer < handle
                     obj.PlannedTcpLine.ZData = nan;
                 end
             end
+        end
+
+        function prewarmGhostBuffers(obj)
+        %PREWARMGHOSTBUFFERS Force le téléversement initial des maillages fantômes vers WebGL au démarrage.
+            if isempty(obj.ModelSpec) || isempty(obj.Axes) || ~isgraphics(obj.Axes)
+                return;
+            end
+            q0 = obj.ModelSpec.HomeConfig;
+            obj.setCommandGhostPose(q0, true);
+            obj.setPreviewGhostPose(q0, true);
+            drawnow;
+            obj.setCommandGhostPose([], false);
+            obj.setPreviewGhostPose([], false);
         end
 
         function setShowWorkspaceEnvelope(obj, tf)
@@ -261,7 +279,7 @@ classdef SceneRenderer < handle
 
             % 1. Robot RÉEL (opaque, couleurs fidèles par corps)
             obj.RealBodyTfs = buildRobotRig(ax, spec, [], 1.0, 'on');
-            % 2. Fantôme CONSIGNE (bleu semi-transparent, masqué tant qu'aucune consigne n'est active)
+            % 2. Fantôme CONSIGNE (bleu semi-transparent, pré-initialisé puis masqué après montage WebGL)
             obj.CmdBodyTfs = buildRobotRig(ax, spec, [0.16, 0.58, 0.98], 0.25, 'off');
             % 3. Fantôme PRÉVISUALISATION (orange semi-transparent, animé avant envoi)
             obj.PreviewBodyTfs = buildRobotRig(ax, spec, [0.98, 0.54, 0.12], 0.34, 'off');

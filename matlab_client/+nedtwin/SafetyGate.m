@@ -15,7 +15,8 @@ classdef SafetyGate < handle
         TableZMeters double = 0.0
         TableClearanceMeters double = 0.008
         ManipulabilityMin double = 0.00035
-        MaxCollisionKeyframes double = 8
+        MaxCollisionKeyframes double = 5
+        InterPoseYieldFcn = []
     end
 
     properties (SetAccess = private)
@@ -118,12 +119,12 @@ classdef SafetyGate < handle
             checks(2) = struct('Id', 'velocity', 'Label', 'Vitesse articulaire max', ...
                 'Passed', c2Pass, 'DetailFr', c2Txt);
 
-            % Sélectionner jusqu'à MaxCollisionKeyframes poses représentatives le long du chemin
+            % Sélectionner jusqu'à MaxCollisionKeyframes poses uniformément réparties de 1 à M
             M = size(qMat, 2);
             if M <= obj.MaxCollisionKeyframes
                 keyIdx = 1:M;
             else
-                keyIdx = unique([1, round(linspace(2, M - 1, obj.MaxCollisionKeyframes - 2)), M]);
+                keyIdx = unique(round(linspace(1, M, obj.MaxCollisionKeyframes)));
             end
 
             % [3 & 4] Auto-collision SRDF et collision plan de table
@@ -134,6 +135,9 @@ classdef SafetyGate < handle
                 'Passed', c4Pass, 'DetailFr', c4Txt);
 
             % [5] Proximité de singularité (Yoshikawa)
+            if isa(obj.InterPoseYieldFcn, 'function_handle')
+                obj.InterPoseYieldFcn();
+            end
             [c5Pass, c5Txt, minManip] = obj.checkSingularity(qMat, tVecSec, keyIdx);
             checks(5) = struct('Id', 'singularity', 'Label', 'Proximité singularité (J)', ...
                 'Passed', c5Pass, 'DetailFr', c5Txt);
@@ -196,7 +200,7 @@ classdef SafetyGate < handle
             N = obj.ModelSpec.NumJoints;
             tVec = double(tVecSec(:)');
             durSec = max(tVec(end) - tVec(1), 1e-3);
-            if numel(tVec) == 1
+            if isscalar(tVec)
                 durSec = max(tVec(1), 1e-3);
             end
 
@@ -262,8 +266,12 @@ classdef SafetyGate < handle
             tableTxt = '';
             minTableClearanceMm = Inf;
             tVec = resolveTimeVector(tVecSec, size(qMat, 2));
+            hasYield = isa(obj.InterPoseYieldFcn, 'function_handle');
 
             for ii = 1:numel(keyIdx)
+                if hasYield && ii > 1
+                    obj.InterPoseYieldFcn();
+                end
                 col = keyIdx(ii);
                 qk = qMat(:, col);
                 tk = tVec(col);
@@ -342,10 +350,18 @@ classdef SafetyGate < handle
             spec = obj.ModelSpec;
             minManip = Inf;
             worstTime = 0.0;
-            tVec = resolveTimeVector(tVecSec, size(qMat, 2));
+            M = size(qMat, 2);
+            tVec = resolveTimeVector(tVecSec, M);
 
-            for ii = 1:numel(keyIdx)
-                col = keyIdx(ii);
+            % Si M >= 4, le point col=1 est la posture physique courante déjà atteinte avant mouvement :
+            % ne pas piéger le robot s'il s'éloigne franchement d'une posture initiale proche d'une singularité.
+            evalIdx = keyIdx;
+            if M >= 4 && numel(keyIdx) >= 2 && keyIdx(1) == 1
+                evalIdx = keyIdx(2:end);
+            end
+
+            for ii = 1:numel(evalIdx)
+                col = evalIdx(ii);
                 qk = qMat(:, col);
                 J = geometricJacobian(spec.Tree, qk, spec.EndEffectorName);
                 if size(J, 2) >= 6

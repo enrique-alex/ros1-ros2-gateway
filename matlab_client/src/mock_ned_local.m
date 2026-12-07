@@ -72,6 +72,7 @@ function sim = mock_ned_local(varargin)
 
     state = struct();
     state.t0 = tic;
+    state.unixT0 = posixtime(datetime('now', 'TimeZone', 'UTC'));
     state.lastTickSec = 0.0;
     state.qHome = qBase;
     state.q = qBase;
@@ -156,6 +157,7 @@ function sim = mock_ned_local(varargin)
 
         wdMsg = ros2message('std_msgs/String');
         gwHbMsg = ros2message('std_msgs/Header');
+        echoMsg = ros2message('std_msgs/Header');
         nedStatusMsg = ros2message('std_msgs/String');
 
         period = round(1.0 / rateHz, 3);
@@ -215,7 +217,7 @@ function sim = mock_ned_local(varargin)
                     'joint_age_sec', 0.0, ...
                     'matlab_age_sec', 0.0, ...
                     'timeout_sec', 1.5, ...
-                    'timestamp_unix', round(posixtime(datetime('now', 'TimeZone', 'UTC')), 3));
+                    'timestamp_unix', round(state.unixT0 + nowResume, 3));
                 wdMsg.data = sanitizeAscii(jsonencode(snap));
                 send(wdPub, wdMsg);
             end
@@ -277,7 +279,6 @@ function sim = mock_ned_local(varargin)
         end
         state.lastMatlabHbSec = toc(state.t0);
         if ~isempty(hbEchoPub) && isvalid(hbEchoPub) && ~state.pausedTelemetry
-            echoMsg = ros2message('std_msgs/Header');
             echoMsg.stamp = msg.stamp;
             echoMsg.frame_id = computeWatchdogStateName(state.lastMatlabHbSec);
             send(hbEchoPub, echoMsg);
@@ -362,6 +363,9 @@ function sim = mock_ned_local(varargin)
             return;
         end
         nowSec = toc(state.t0);
+        if state.tickCount > 0 && (nowSec - state.lastTickSec) < 0.25 * period
+            return;
+        end
         dt = max(1e-3, nowSec - state.lastTickSec);
         state.lastTickSec = nowSec;
 
@@ -430,7 +434,7 @@ function sim = mock_ned_local(varargin)
             send(jointPub, jsMsg);
             state.lastJointPubSec = nowSec;
 
-            if mod(state.tickCount, 5) == 0
+            if mod(state.tickCount, 25) == 0
                 halfYaw = 0.5 * state.q(1);
                 dynTfMsg.transforms(1).header.stamp.sec = secPart;
                 dynTfMsg.transforms(1).header.stamp.nanosec = nsecPart;
@@ -455,7 +459,7 @@ function sim = mock_ned_local(varargin)
                     'joint_age_sec', round(jointAge, 3), ...
                     'matlab_age_sec', matlabAgeVal, ...
                     'timeout_sec', 1.5, ...
-                    'timestamp_unix', round(posixtime(datetime('now', 'TimeZone', 'UTC')), 3));
+                    'timestamp_unix', round(state.unixT0 + nowSec, 3));
                 wdMsg.data = sanitizeAscii(jsonencode(snap));
                 send(wdPub, wdMsg);
 
@@ -506,7 +510,7 @@ function sim = mock_ned_local(varargin)
         end
         lbl = statusLabelFromCode(state.robotStatusCode);
         st = struct( ...
-            'timestamp_unix', round(posixtime(datetime('now', 'TimeZone', 'UTC')), 3), ...
+            'timestamp_unix', round(state.unixT0 + toc(state.t0), 3), ...
             'robot_status', state.robotStatusCode, ...
             'robot_status_label', lbl, ...
             'robot_message', state.robotMessage, ...

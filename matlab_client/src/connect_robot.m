@@ -119,7 +119,6 @@ function conn = connect_robot(varargin)
             learningModeClient = ros2svcclient(node, '/gateway/ned/learning_mode', 'std_srvs/SetBool');
         end
 
-        firstMsg = [];
         jointNames = {};
         if waitFirst
             fprintf('[connect_robot] Attente premier message %s (timeout=%.1fs)...\n', jointTopic, timeoutSec);

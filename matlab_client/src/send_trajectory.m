@@ -161,11 +161,17 @@ function report = send_trajectory(targetPositionsRad, varargin)
     end
 
     % 4. Construction du message ROS 2 standard trajectory_msgs/JointTrajectory
-    trajMsg = ros2message('trajectory_msgs/JointTrajectory');
+    %    Mise en cache des prototypes struct (value types) pour éviter le coût de fabrique à chaque envoi
+    persistent protoTrajMsg protoPtMsg
+    if isempty(protoTrajMsg) || isempty(protoPtMsg)
+        protoTrajMsg = ros2message('trajectory_msgs/JointTrajectory');
+        protoPtMsg = ros2message('trajectory_msgs/JointTrajectoryPoint');
+    end
+    trajMsg = protoTrajMsg;
     trajMsg.joint_names = jointNames;
 
     if ~useMultiPoints
-        pt = ros2message('trajectory_msgs/JointTrajectoryPoint');
+        pt = protoPtMsg;
         pt.positions = qTarget;
         pt.velocities = zeros(nJoints, 1);
         [secPart, nsecPart] = toRosDurationParts(durationSec);
@@ -180,7 +186,7 @@ function report = send_trajectory(targetPositionsRad, varargin)
             startIdx = 2;
         end
         mSend = numel(tVec) - startIdx + 1;
-        pts = repmat(ros2message('trajectory_msgs/JointTrajectoryPoint'), mSend, 1);
+        pts = repmat(protoPtMsg, mSend, 1);
         for idx = 1:mSend
             srcIdx = startIdx + idx - 1;
             pts(idx).positions = double(waypointsRad(:, srcIdx));

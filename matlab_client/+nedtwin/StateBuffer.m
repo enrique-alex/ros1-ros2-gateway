@@ -91,10 +91,13 @@ classdef StateBuffer < handle
             obj.HasActiveCmd = false;
         end
 
-        function registerCommandTrajectory(obj, qWaypoints, tRelSec, startMonoSec)
+        function registerCommandTrajectory(obj, qWaypoints, tRelSec, startMonoSec, precomputedTcpPath)
         %REGISTERCOMMANDTRAJECTORY Enregistre la consigne envoyée au robot pour le diagnostic.
             if nargin < 4 || isempty(startMonoSec)
                 startMonoSec = obj.nowMonoSec();
+            end
+            if nargin < 5
+                precomputedTcpPath = [];
             end
             N = obj.NumJoints;
             qMat = double(qWaypoints);
@@ -102,7 +105,7 @@ classdef StateBuffer < handle
                 qMat = reshape(qMat, N, []);
             end
             tVec = double(tRelSec(:)');
-            if numel(tVec) == 1
+            if isscalar(tVec)
                 if obj.Count > 0
                     q0 = obj.QReal(1:N, obj.HeadIdx);
                 else
@@ -110,14 +113,19 @@ classdef StateBuffer < handle
                 end
                 tVec = [0.0, max(0.05, tVec(1))];
                 qMat = [q0, qMat(:, end)];
+                precomputedTcpPath = [];
             end
 
             M = size(qMat, 2);
-            tcpMat = zeros(3, M);
-            if ~isempty(obj.ModelSpec)
-                for k = 1:M
-                    [~, tcpPos] = obj.ModelSpec.forwardKinematics(qMat(:, k));
-                    tcpMat(:, k) = tcpPos;
+            if ~isempty(precomputedTcpPath) && isequal(size(precomputedTcpPath), [3, M])
+                tcpMat = double(precomputedTcpPath);
+            else
+                tcpMat = zeros(3, M);
+                if ~isempty(obj.ModelSpec)
+                    for k = 1:M
+                        [~, tcpPos] = obj.ModelSpec.forwardKinematics(qMat(:, k));
+                        tcpMat(:, k) = tcpPos;
+                    end
                 end
             end
 

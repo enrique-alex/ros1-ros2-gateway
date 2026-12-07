@@ -18,7 +18,7 @@ classdef TestVideoExportP2 < matlab.unittest.TestCase
                 'nedtwin:Recorder:UnsupportedVideoExt');
 
             outDir = fullfile(tempdir, sprintf('nedtwin_vid_test_%d', randi(1e6)));
-            dirGuard = onCleanup(@() safeRmDir(outDir)); %#ok<NASGU>
+            dirGuard = onCleanup(@() safeRmDir(outDir));
 
             mp4Path = fullfile(outDir, 'demo_session.mp4');
             infoMp4 = rec.exportVideo(mp4Path, 'DurationSec', 1.0, 'Fps', 10);
@@ -36,7 +36,7 @@ classdef TestVideoExportP2 < matlab.unittest.TestCase
 
         function testAppFullHmiGifExport(tc)
             outDir = fullfile(tempdir, sprintf('nedtwin_gif_test_%d', randi(1e6)));
-            dirGuard = onCleanup(@() safeRmDir(outDir)); %#ok<NASGU>
+            dirGuard = onCleanup(@() safeRmDir(outDir));
 
             app = nedtwin.launch('Mode', 'replay', 'Model', 'ned', 'Visible', false);
             cleaner = onCleanup(@() app.close());
@@ -59,6 +59,9 @@ end
 
 function safeRmDir(d)
     if isfolder(d)
-        try, rmdir(d, 's'); catch, end
+        try
+            rmdir(d, 's');
+        catch
+        end
     end
 end

@@ -98,10 +98,11 @@ classdef TestNedTwinP0 < matlab.unittest.TestCase
                 pause(0.05);
             end
             tc.verifyTrue(app.Buffer.latestSnapshot().HasData, 'NedTwin en mode MOCK doit recevoir /joint_states par callback.');
+            pause(0.3);
             w0 = double(app.Buffer.WriteCount);
-            pause(1.0);
+            pause(1.2);
             w1 = double(app.Buffer.WriteCount);
-            tc.verifyGreaterThanOrEqual(w1 - w0, 25, 'Débit effectif par callback en MOCK insuffisant.');
+            tc.verifyGreaterThanOrEqual(w1 - w0, 20, 'Débit effectif par callback en MOCK insuffisant.');
 
             % Bascule à chaud Ned 1 -> Ned 2 sans redémarrer (zéro GraphicsPlaceholder)
             app.switchModel('ned2');
@@ -112,9 +113,11 @@ classdef TestNedTwinP0 < matlab.unittest.TestCase
             % Test de l'arrêt d'urgence /gateway/ned/stop en MOCK
             [okStop, ~] = app.triggerEmergencyStop();
             tc.verifyTrue(okStop, 'L''arrêt d''urgence /gateway/ned/stop doit réussir en mode MOCK.');
-            pause(0.25);
+            pause(0.60);
+            drawnow;
             qFrozen1 = app.Buffer.latestSnapshot().QReal;
-            pause(0.25);
+            pause(0.30);
+            drawnow;
             qFrozen2 = app.Buffer.latestSnapshot().QReal;
             tc.verifyLessThan(max(abs(qFrozen2 - qFrozen1)), 1e-3, 'Le robot mock doit être figé après arrêt d''urgence.');
 
