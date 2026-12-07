@@ -1,8 +1,23 @@
 # ros1-ros2-gateway
 
-Passerelle embarquée générique **ROS 1 ↔ ROS 2** sur **Raspberry Pi 4 (ARM64, microSD 16 Go)** permettant de superviser et piloter depuis **MATLAB R2026b (ROS 2 Jazzy natif)** un bras **Niryo Ned (ROS 1)** ainsi que tout autre robot ROS 1 standard.
+Passerelle embarquée générique **ROS 1 / ROS 2** sur **Raspberry Pi 4 (ARM64, microSD 16 Go)** permettant de superviser et piloter depuis **MATLAB R2026b (ROS 2 Jazzy natif)** un bras **Niryo Ned (ROS 1)** ainsi que tout autre robot ROS 1 standard.
 
-Projet intégrateur — **Polytech Lille, 4e année**.
+Projet intégrateur : **Polytech Lille, 4e année**.
+
+---
+
+## Jumeau numérique « NedTwin »
+
+![Démonstration du jumeau numérique NedTwin](docs/img/nedtwin_demo.gif)
+
+L'application MATLAB programmatique **`NedTwin`** (`matlab_client/+nedtwin/`, basée sur `uifigure`, zéro fichier `.mlapp` binaire) combine quatre fonctions d'ingénierie en temps réel sans aucun `receive()` bloquant :
+
+- **Refléter :** rendu 3D STL (`Ned 1`, `Ned 2`, `Universal UR5e` ou URDF externe), 6 jauges articulaires avec alertes de proximité butées, courbes glissantes et synoptique vivant à 4 étages (`Ned ROS 1 > RPi 4 > Fast DDS > MATLAB`).
+- **Anticiper :** 3 robots superposés (réel opaque, consigne bleue, prévisualisation orange animée), saisie articulaire ou cartésienne (`inverseKinematics`), lois quintique/trapézoïdale et porte de sécurité **`SafetyGate`** à 5 verrous (bornes, vitesse, auto-collision SRDF, plan de table, singularité) avant tout envoi.
+- **Diagnostiquer :** erreur de suivi par axe (RMS, crête, temps d'établissement à 1 deg), trace 3D du TCP réel face à la trace prévue, histogramme de période DDS et arrêt d'urgence logiciel `/gateway/ned/stop`.
+- **Rejouer :** enregistreur de vol côté PC Windows (`.mat` et `.csv`, 0 octet sur la microSD de la RPi 4), mode `REPLAY` hors ligne (`x0,25` à `x4,0`) et export vidéo `.mp4` / `.gif`.
+
+Voir la spécification complète, l'audit R2026b et les budgets mesurés dans [`docs/07_jumeau_numerique.md`](docs/07_jumeau_numerique.md).
 
 ---
 
@@ -24,7 +39,7 @@ Projet intégrateur — **Polytech Lille, 4e année**.
 1. **Parité de distribution ROS 2 (critique) :** MATLAB R2026b embarque **ROS 2 Jazzy** (`Fast-DDS 2.14.5`, `rmw_fastrtps_cpp`). Le conteneur passerelle sur RPi 4 cible **ROS 2 Jazzy + ROS One (compatible protocole ROS 1 Noetic)** sur Ubuntu 24.04 ARM64 afin d'éliminer tout risque d'incompatibilité filaire inter-distributions (Humble ↔ Jazzy).
 2. **Architecture découplée en 2 couches :**
    - **Couche 1 (100 % générique) :** `ros1_bridge` C++ (`parameter_bridge`, liste blanche YAML chargée sur le Parameter Server ROS 1 via `rosparam load`) pour les topics/services standards (`sensor_msgs/JointState`, `tf2_msgs/TFMessage`, `trajectory_msgs/JointTrajectory`, `std_srvs/*`).
-   - **Couche 2 (optionnelle, spécifique Niryo Ned) :** façade Python légère traduisant les services/états propriétaires Niryo (`calibrate_motors`, `learning_mode`, `RobotStatus`) vers des interfaces ROS 2 standards (`std_srvs/Trigger`, `std_srvs/SetBool`, `std_msgs/String` JSON) — **aucune dépendance à `ros2genmsg` sous Windows**.
+   - **Couche 2 (optionnelle, spécifique Niryo Ned) :** façade Python légère traduisant les services/états propriétaires Niryo (`calibrate_motors`, `learning_mode`, `RobotStatus`) vers des interfaces ROS 2 standards (`std_srvs/Trigger`, `std_srvs/SetBool`, `std_msgs/String` JSON), avec **aucune dépendance à `ros2genmsg` sous Windows**.
 3. **Discipline stricte carte microSD 16 Go (RPi 4) :**
    - OS **Ubuntu Server 24.04 LTS 64-bit headless** (sans bureau graphique).
    - **Zéro compilation `colcon` sur la Pi** : image multi-stage ARM64 construite via GitHub Actions (`ubuntu-24.04-arm`) ou `docker buildx` sur poste de développement.
@@ -48,29 +63,30 @@ Projet intégrateur — **Polytech Lille, 4e année**.
 
 ## Démarrage rapide (développement chez soi sans robot)
 
-### 1. Test MATLAB 100 % local (sans Docker ni Raspberry Pi)
+### 1. Lancer le jumeau numérique `NedTwin` en local (sans Docker ni Raspberry Pi)
 
-Depuis MATLAB R2026b (répertoire courant `matlab_client/`) :
+Depuis MATLAB R2026b :
 
 ```matlab
-addpath(genpath('C:\Projets\ros1-ros2-gateway\matlab_client'));
-setup_ros2_env('Mode', 'local');   % Domain ID 42, Fast DDS loopback
+addpath('C:\Projets\ros1-ros2-gateway\matlab_client');
+addpath('C:\Projets\ros1-ros2-gateway\matlab_client\src');
+addpath('C:\Projets\ros1-ros2-gateway\matlab_client\config');
 
-% Terminal/session MATLAB 1 (ou timer non-bloquant intégré) :
-sim = mock_ned_local('RateHz', 50);
+% Lancement complet en mode MOCK (simulateur ROS 2 local intégré) :
+app = nedtwin.launch('Mode', 'mock', 'Model', 'ned');
 
-% Supervision temps réel (jumeau 3D automatique + courbes 6 axes) :
-monitor_joint_states('DurationSec', 15);
+% Autres modes (bascule également disponible à chaud dans la barre supérieure) :
+% app = nedtwin.launch('Mode', 'live',   'Model', 'ned2');
+% app = nedtwin.launch('Mode', 'replay', 'Model', 'ned');
 
-% Envoi d'une trajectoire sécurisée :
-send_trajectory([0.0, -0.3, 0.4, 0.0, -0.5, 0.0], 'DurationSec', 3.0);
+% Exécuter les 24 tests unitaires et d'intégration (matlab.unittest) :
+results = runtests('C:\Projets\ros1-ros2-gateway\matlab_client\tests');
 
-% Benchmark fréquence & gigue :
-res = benchmark_joint_states('DurationSec', 10);
-
-% Arrêt propre du mock :
-sim.stop();
+% Mesurer les 4 budgets de performance sur le poste local :
+res = benchmark_nedtwin_budgets('DurationSec', 10.0, 'Visible', true);
 ```
+
+La façade CLI/légère historique (`mock_ned_local`, `monitor_joint_states`, `send_trajectory`, `benchmark_joint_states`) reste entièrement compatible.
 
 ### 2. Déploiement vers la Raspberry Pi 4
 
@@ -87,10 +103,11 @@ ssh ubuntu@192.168.10.2 "bash ~/ros1-ros2-gateway/rpi_bridge/scripts/audit_rpi.s
 
 ## Documentation complète
 
-- [00 — Audit local & analyse critique des risques](docs/00_audit_et_risques.md)
-- [01 — Questions à verrouiller avec le responsable](docs/01_questions_responsable.md)
-- [02 — Cahier des charges (CdCF & CdCT)](docs/02_cahier_des_charges.md)
-- [03 — Architecture réseau, DDS & QoS](docs/03_architecture_reseau.md)
-- [04 — Planning agile & répartition binôme](docs/04_gantt_planning.md)
-- [05 — Guide Raspberry Pi 4 (microSD 16 Go)](docs/05_guide_rpi4_16go.md)
-- [06 — Plan de recette & soutenance](docs/06_recette_et_soutenance.md)
+- [00 : Audit local et analyse critique des risques](docs/00_audit_et_risques.md)
+- [01 : Questions à verrouiller avec le responsable](docs/01_questions_responsable.md)
+- [02 : Cahier des charges (CdCF et CdCT)](docs/02_cahier_des_charges.md)
+- [03 : Architecture réseau, DDS et QoS](docs/03_architecture_reseau.md)
+- [04 : Planning agile et répartition binôme](docs/04_gantt_planning.md)
+- [05 : Guide Raspberry Pi 4 (microSD 16 Go)](docs/05_guide_rpi4_16go.md)
+- [06 : Plan de recette et soutenance](docs/06_recette_et_soutenance.md)
+- [07 : Jumeau numérique NedTwin (audit R2026b, architecture et budgets)](docs/07_jumeau_numerique.md)

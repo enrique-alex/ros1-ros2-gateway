@@ -1,81 +1,81 @@
-# 07 — Jumeau Numérique « NedTwin » (Audit R2026b, Architecture & Budgets)
+# 07 : Jumeau Numérique « NedTwin » (Audit R2026b, Architecture et Budgets)
 
-## 1. Finalité : les quatre verbes du jumeau numérique
+## 1. Finalité : les quatre fonctions du jumeau numérique
 
-Contrairement à une simple visionneuse 3D passive, **NedTwin** (`matlab_client/+nedtwin/`) couple en temps réel le bras **Niryo Ned / Ned 2** (ou tout robot ROS 1 générique) et la **passerelle embarquée Raspberry Pi 4 (`ros1_bridge` + Watchdog + Façade)** autour de quatre fonctions d'ingénierie :
+Contrairement à une simple visionneuse 3D passive, **NedTwin** (`matlab_client/+nedtwin/`) couple le bras **Niryo Ned / Ned 2** (ou tout robot ROS 1 générique) et la **passerelle embarquée Raspberry Pi 4 (`ros1_bridge`, watchdog réseau et façade optionnelle)** autour de quatre fonctions d'ingénierie :
 
-1. **Refléter** : afficher à 30 FPS non bloquants la posture réelle maillée STL (`/joint_states`), la proximité des butées articulaires et l'état interne de chaque maillon de la passerelle (`Ned ROS 1 → ros1_bridge RPi 4 → Fast DDS Unicast → MATLAB`).
-2. **Anticiper** : superposer dans la même scène 3D le robot **réel** (opaque), la dernière **consigne envoyée** (fantôme bleu) et la **prévisualisation** d'une trajectoire planifiée (fantôme orange animé), verrouillée en amont par une **porte de sécurité (`SafetyGate`)** à 5 critères.
-3. **Diagnostiquer** : quantifier en continu l'écart consigne / réel (erreur RMS, erreur crête, temps d'établissement par axe, trace 3D du TCP prévu vs réel, histogramme de période/latence DDS).
-4. **Rejouer** : enregistrer les sessions côté PC Windows (`.mat` + `.csv`, **0 octet sur la microSD de la RPi 4**) et les relire hors ligne (`×0,25` à `×4`) comme outil d'analyse post-essai et plan de secours de soutenance, avec export vidéo MP4/GIF.
+1. **Refléter** : afficher sans bloquer l'interface la posture réelle maillée STL (`/joint_states`), la proximité des butées articulaires et l'état interne de chaque maillon de la passerelle (`Ned ROS 1 > Pont RPi 4 > Fast DDS Unicast > MATLAB`).
+2. **Anticiper** : superposer dans la même scène 3D le robot **réel** (opaque), la dernière **consigne envoyée** (fantôme bleu) et la **prévisualisation** d'une trajectoire planifiée (fantôme orange animé), verrouillée en amont par une porte de sécurité (`SafetyGate`) à cinq contrôles.
+3. **Diagnostiquer** : quantifier en continu l'écart entre consigne et réalité (erreur RMS, erreur crête, temps d'établissement à 1 degré par axe, trace 3D du TCP prévu face au TCP réel, histogramme des périodes DDS).
+4. **Rejouer** : enregistrer les sessions côté PC Windows (`.mat` et `.csv`, zéro octet sur la microSD de la RPi 4) et les relire hors ligne (`x0,25` à `x4,0`) pour l'analyse post-essai ou en plan de secours de soutenance, avec export vidéo `.mp4` et `.gif`.
 
 ---
 
-## 2. Audit du code existant & Vérification empirique des API MATLAB R2026b
+## 2. Audit du code existant et vérification empirique des API MATLAB R2026b
 
 ### 2.1 Confirmation et compléments au diagnostic initial
 
-L'audit en lecture seule du dépôt (`monitor_joint_states.m`, `connect_robot.m`, `send_trajectory.m`, `mock_ned_local.m`, `niryo_ned.urdf`, `sync_urdf_from_refs.ps1`, `network_watchdog.py`) et du dépôt de référence `C:\Projets\_refs\ned_ros` confirme les 5 constats initiaux et révèle **4 écarts techniques supplémentaires** corrigés par cette conception :
+La relecture complète du dépôt (`monitor_joint_states.m`, `connect_robot.m`, `send_trajectory.m`, `mock_ned_local.m`, `niryo_ned.urdf`, `sync_urdf_from_refs.ps1`, `network_watchdog.py`) et du dépôt de référence `C:\Projets\_refs\ned_ros` confirme les cinq constats initiaux et met en évidence quatre points techniques supplémentaires pris en compte dans l'architecture :
 
 | # | Constat initial | Vérification dans le code | Écart supplémentaire identifié lors de l'audit |
 | --- | --- | --- | --- |
-| 1 | `matlab_client/urdf/meshes` absent → rendu en primitives grossières | **Confirmé** (`Test-Path = False`) | `sync_urdf_from_refs.ps1` ne générait un URDF STL que pour `ned` (`$Model -eq "ned"`). Or **Ned 2 possède une cinématique articulaire ET des rotations STL (`rpy`) différentes de Ned 1** (`base_link.stl` tourné de $-\pi/2$ en X, `arm_link.stl` de $\pi$ en Y, etc. dans `niryo_ned2.urdf.xacro`). |
-| 2 | `receive()` bloquant dans le thread UI (10 FPS max) | **Confirmé** (`monitor_joint_states.m` l. 119, `MaxGuiFps = 10`) | `send_trajectory.m` (l. 94) appelle également `receive(conn.jointSub, 1.0)` bloquant avant envoi, ce qui gèlerait l'UI d'une seconde à chaque commande si on ne lui fournit pas l'état courant issu du buffer non bloquant. |
-| 3 | `figure` + `subplot` passifs sans modes ni interactions | **Confirmé** (`monitor_joint_states.m` l. 64–67) | Durée figée (`DurationSec`), aucune gestion de cycle de vie multi-modes (`LIVE` / `MOCK` / `REPLAY`), aucun bouton d'arrêt d'urgence `/gateway/ned/stop`. |
-| 4 | Aucune anticipation, aucun diagnostic, aucun enregistrement | **Confirmé** | **Piège critique découvert :** `niryo_ned.urdf` contient **0 balise `<collision>`** (`Collisions = 0` vérifié sous MATLAB). Appeler `checkCollision` tel quel retournerait toujours `false` (fausse sécurité). À l'inverse, charger les STL bruts sans la matrice d'exclusion MoveIt (`niryo_ned.srdf`) déclenche un faux positif à `q = 0` entre `forearm_link` et `hand_link` (enveloppes convexes). |
-| 5 | Passerelle invisible dans le jumeau | **Confirmé** (`getWatchdogState` et `/gateway/heartbeat` jamais lus dans `monitor_joint_states.m`) | **Critique honnête sur le RTT :** `network_watchdog.py` consomme `/gateway/matlab_heartbeat` sans ré-émettre son horodatage monotone, et publie `/gateway/heartbeat` avec l'horloge murale de la RPi (`clock.now()`). Sans PTP/NTP sub-milliseconde sur le LAN isolé `192.168.10.0/24`, soustraire deux horloges distinctes mesurerait un décalage d'horloge et non un RTT. Voir § 3.4 pour la solution exacte. |
+| 1 | `matlab_client/urdf/meshes` absent, rendu en primitives grossières | **Confirmé** (`Test-Path = False`) | `sync_urdf_from_refs.ps1` ne générait un URDF maillé que pour `ned`. Or **Ned 2 possède une cinématique articulaire et des orientations STL (`rpy`) différentes de Ned 1** (`base_link.stl` tourné de `-pi/2` en X, `arm_link.stl` de `pi` en Y dans `niryo_ned2.urdf.xacro`). Le script a été étendu pour générer et synchroniser `ned` et `ned2`. |
+| 2 | `receive()` bloquant dans le thread UI (10 FPS max) | **Confirmé** (`monitor_joint_states.m`, `MaxGuiFps = 10`) | `send_trajectory.m` appelait aussi `receive(conn.jointSub, 1.0)` avant émission, ce qui gèlerait l'interface jusqu'à une seconde par commande sans lecture depuis le buffer circulaire non bloquant (`CurrentPositions`). |
+| 3 | `figure` et `subplot` passifs sans modes ni interactions | **Confirmé** | Durée figée (`DurationSec`), aucune gestion multi-modes (`LIVE` / `MOCK` / `REPLAY`), aucun bouton d'arrêt d'urgence `/gateway/ned/stop`. |
+| 4 | Aucune anticipation, diagnostic ni enregistrement | **Confirmé** | **Piège critique :** `niryo_ned.urdf` ne contenait aucune balise `<collision>`. Appeler `checkCollision` dessus renvoyait toujours `false` (fausse sécurité). Inversement, charger les maillages STL sans la matrice d'exclusion MoveIt (`niryo_ned.srdf`) déclenche un faux positif à `q = 0` entre `forearm_link` et `hand_link`. |
+| 5 | Passerelle invisible dans le jumeau | **Confirmé** (`getWatchdogState` et `/gateway/heartbeat` jamais exploités) | **Critique métrologique sur le RTT :** `network_watchdog.py` consomme `/gateway/matlab_heartbeat` sans ré-émettre son horodatage monotone, et publie `/gateway/heartbeat` sur l'horloge murale de la RPi. Sans synchronisation PTP/NTP sub-milliseconde sur le LAN isolé `192.168.10.0/24`, soustraire deux horloges distinctes mesurerait un décalage d'horloge et non un RTT. Voir section 3.4. |
 
-### 2.2 Matrice de compatibilité des API MATLAB R2026b (`26.2.0.3433840 Update 1`)
+### 2.2 Compatibilité vérifiée des API MATLAB R2026b (`26.2.0.3433840 Update 1`)
 
-Toutes les API envisagées ont été testées expérimentalement sur le poste cible (`ROS Toolbox 26.2`, `Robotics System Toolbox 26.2`, RAM libre mesurée entre **1,35 Go et 1,55 Go** au repos) :
+Toutes les API utilisées ont été vérifiées expérimentalement sur le poste cible (`ROS Toolbox 26.2`, `Robotics System Toolbox 26.2`, Windows 11, processeur i7-8550U, mise à l'échelle écran 150 % soit `1280x720` pixels logiques) :
 
 | API / Fonctionnalité | Statut R2026b vérifié | Mesure d'audit (à chaud) | Décision d'architecture retenue |
 | --- | --- | --- | --- |
-| `uifigure` + `uiaxes` + `uigridlayout` | **Disponible & stable** | Export PNG `exportapp` OK (97 Ko), `getframe` OK | Socle de `nedtwin.App` (100 % `.m` versionnable, **0 `.mlapp` binaire**). |
-| `interactiveRigidBodyTree` dans `uifigure` | **INCOMPATIBLE** | Erreur `UnmatchedParameter` sur `'Parent'` / `'VizAxes'` : l'objet crée obligatoirement sa propre `figure` classique | **Remplacement retenu :** panneau double dans `uifigure` (curseurs articulaires 6 axes **+** saisie cartésienne `X,Y,Z,R,P,Y` avec trièdre cible 3D dans `uiaxes` couplé à `inverseKinematics` pré-instancié). |
-| `show(rbt, q, 'Parent', uiax, 'FastUpdate', true)` | **Compatible 1 robot**, mais rigide pour 3 robots transparents | `15,5 ms/image` (1 robot) | **Remplacement supérieur retenu :** graphe de scène direct à **3 arbres `hgtransform`** (`Réel` opaque, `Consigne` bleu $\alpha=0,25$, `Prévu` orange $\alpha=0,34$) mis à jour par cinématique directe analytique/matricielle sans surcoût OOP `getTransform`. |
-| `checkCollision(rbt, q, worldObj, 'SkippedSelfCollisions','parent','Exhaustive','on')` | **Disponible** | `11,7 ms` / pose à chaud (`328 ms` au 1er appel JIT) | Exécuté uniquement à la validation de trajectoire (sur *K* poses clés échantillonnées, jamais dans le timer 30 FPS), filtré par la matrice officielle `niryo_ned.srdf` / `niryo_ned2.srdf`. |
-| `geometricJacobian(rbt, q, endEffector)` | **Disponible** | `< 3 ms` à chaud (`26,5 ms` au 1er appel) | Calcul de l'indice de manipulabilité de Yoshikawa $\mu(q) = \sqrt{\max(0, \det(J J^\top))}$ et de $\sigma_{\min}(J)$. |
-| `inverseKinematics('RigidBodyTree', rbt)` | **Disponible** | `12,5 ms` / résolution à chaud (`1,42 s` à l'instanciation) | Solveur instancié **une seule fois** au chargement du robot et mis en cache dans `TrajectoryPlanner`. |
-| `quinticpolytraj` & `trapveltraj` | **Disponibles** | `< 5 ms` à chaud pour `6×50` points | Support des deux profils (quintique $C^2$ par défaut, trapézoïdal en option). |
-| `ros2subscriber(..., @callback)` | **Disponible** | Zéro blocage UI | Tous les abonnés écrivent dans `StateBuffer` / `GatewayHealth` en $O(1)$ ; aucun `receive()` dans la boucle de rendu. |
-| `ros2svcclient` / `ros2svcserver` (`std_srvs/Trigger`, `SetBool`) | **Disponibles** | Appel local mesuré à `87,4 ms` | Utilisés pour `/gateway/ned/stop`, `/gateway/ned/calibrate`, `/gateway/ned/learning_mode` (et simulés fidèlement en mode `MOCK`). |
-| `loadrobot("universalUR5e", "DataFormat", "column")` | **Disponible hors-ligne** | 12 corps chargés nativement | Utilisé en P2 pour démontrer la généricité multi-robots de la passerelle (`TEST-08`). |
-| `VideoWriter` (`MPEG-4`) + `imwrite` (`gif`) | **Disponibles** | Profil `MPEG-4` présent sous Windows 11 | Utilisés en P2 pour l'export MP4 et GIF de démonstration. |
-| Empreinte RAM `ros2node` (`libmwros2server.exe`) | **Vigilance haute** | ~80–120 Mo par processus `ros2node` externe | **Règle stricte :** 1 seul `ros2node` client dans `NedTwin` (+ 1 nœud mock uniquement en mode `MOCK`), destruction immédiate (`delete`) lors des bascules vers `REPLAY` ou à la fermeture. |
+| `uifigure` + `uiaxes` + `uigridlayout` | **Disponible et stable** | Export PNG `exportapp` fonctionnel, fenêtre dimensionnée à `1260x690` logique (zéro troncature à 150 % DPI) | Socle de `nedtwin.App` (100 % `.m` versionnable, aucun `.mlapp` binaire). Largeurs de colonnes fixes (aucune colonne `'fit'` dans les barres rafraîchies à 2 Hz, qui déclencherait un reflow CEF complet). |
+| `interactiveRigidBodyTree` dans `uifigure` | **Incompatible** | Erreur `UnmatchedParameter` sur `'Parent'` / `'VizAxes'` : ouvre obligatoirement une `figure` classique séparée | Remplacé par un double pilotage dans `uifigure` : curseurs articulaires 6 axes et saisie cartésienne `(X, Y, Z, Roll, Pitch, Yaw)` couplée à `inverseKinematics` mis en cache et à un trièdre cible 3D dans `uiaxes`. |
+| `show(rbt, q, 'Parent', uiax, 'FastUpdate', true)` | **Compatible 1 robot**, peu adapté à 3 robots transparents | `15,5 ms/image` (1 seul robot) | Remplacé par trois arbres `hgtransform` directs (`Réel` opaque, `Consigne` bleu `alpha = 0,25`, `Prévu` orange `alpha = 0,34`) mis à jour par cinématique directe analytique sans surcoût OOP `getTransform` (`3,9` à `9,1 ms/image` pour 3 robots). |
+| `checkCollision(rbt, q, worldObj, 'SkippedSelfCollisions', 'parent', 'Exhaustive', 'on')` | **Disponible** | `11,7 ms` par pose à chaud (`328 ms` au 1er appel JIT) | Exécuté uniquement lors de la validation de trajectoire (sur 5 poses clés échantillonnées avec pompe UI coopérative entre poses, jamais dans le timer 30 FPS), filtré par la matrice officielle `niryo_ned.srdf` / `niryo_ned2.srdf`. |
+| `geometricJacobian(rbt, q, endEffector)` | **Disponible** | `< 3 ms` à chaud (`26,5 ms` au 1er appel) | Calcul de l'indice de manipulabilité de Yoshikawa (`sqrt(max(0, det(J*J')))`) et de la plus petite valeur singulière `sigma_min(J)`. |
+| `inverseKinematics('RigidBodyTree', rbt)` | **Disponible** | `12,5 ms` par résolution à chaud (`1,42 s` à l'instanciation) | Instancié paresseusement une seule fois par modèle de robot et mis en cache dans `TrajectoryPlanner`. |
+| `quinticpolytraj` et `trapveltraj` | **Disponibles** | `< 5 ms` à chaud pour `6x50` points | Support des deux lois horaires (quintique C2 par défaut, trapézoïdale sélectionnable). |
+| `ros2subscriber(..., @callback)` | **Disponible** | Zéro `receive()` bloquant dans l'UI | Callbacks en `O(1)` vers `StateBuffer` et `GatewayHealth`. Point critique mesuré : `drawnow limitrate` (sans `nocallbacks`) reste indispensable pour distribuer les callbacks ROS 2 sur le thread unique MATLAB. |
+| `ros2svcclient` / `ros2svcserver` (`std_srvs/Trigger`, `SetBool`) | **Disponibles** | Appel local mesuré à `87,4 ms` | Utilisés pour `/gateway/ned/stop`, `/gateway/ned/calibrate`, `/gateway/ned/learning_mode`, et simulés fidèlement par `mock_ned_local.m`. |
+| `loadrobot("universalUR5e", "DataFormat", "column")` | **Disponible hors ligne** | 12 corps chargés nativement | Utilisé en P2 pour prouver la généricité multi-robots de la passerelle (`TEST-08` et `TEST-15`). |
+| `VideoWriter` (`MPEG-4`) et `imwrite` (`gif`) | **Disponibles** | Profil `MPEG-4` présent sous Windows 11 | Utilisés en P2 pour l'export vidéo `.mp4` et l'animation `.gif` de démonstration. |
+| Empreinte RAM `ros2node` (`libmwros2server.exe`) | **Vigilance haute** | `85` à `90 Mo` par processus `libmwros2server.exe` | Un seul `ros2node` client dans `NedTwin` (plus un nœud mock uniquement en mode `MOCK`), détruits explicitement dès la bascule en `REPLAY` ou à la fermeture. |
 
 ---
 
-## 3. Conception Architecturale & Flux de Données
+## 3. Conception architecturale et flux de données
 
-### 3.1 Schéma d'architecture et flux temps réel (Mermaid)
+### 3.1 Architecture logicielle et flux temps réel
 
 ```mermaid
 flowchart LR
-    subgraph Sources["Sources de données (bascule à chaud sans redémarrer)"]
-        LIVE["Mode LIVE\nPasserelle RPi 4\n(ros1_bridge + Watchdog + Façade Ned)"]
-        MOCK["Mode MOCK\nmock_ned_local.m\n(50 Hz + services simulés)"]
-        REPLAY["Mode REPLAY\nSession .mat / .csv\n(×0.25 à ×4)"]
+    subgraph Sources["Sources de donnees (bascule a chaud sans redemarrer)"]
+        LIVE["Mode LIVE\nPasserelle RPi 4\n(ros1_bridge + Watchdog + Facade Ned)"]
+        MOCK["Mode MOCK\nmock_ned_local.m\n(44 Hz + services simules)"]
+        REPLAY["Mode REPLAY\nSession .mat / .csv\n(x0.25 a x4.0)"]
     end
 
-    subgraph Callbacks["Couche Acquisition Non Bloquante (0 receive UI)"]
+    subgraph Callbacks["Couche acquisition non bloquante (0 receive UI)"]
         SUB_JS["Callback /joint_states"]
-        SUB_GW["Callbacks /gateway/watchdog_state\n/gateway/heartbeat(+_echo)\n/gateway/ned/status_json"]
+        SUB_GW["Callbacks /gateway/watchdog_state\n/gateway/heartbeat et _echo\n/gateway/ned/status_json"]
     end
 
-    subgraph Core["Noyau Métier +nedtwin/ (100 % testable sans écran)"]
-        BUF["StateBuffer\nBuffer circulaire préalloué\n(6 min @ 50 Hz, erreurs suivi)"]
-        GWH["GatewayHealth\nSynoptique 4 étages\nHz, âge, gigue, pertes, RTT"]
+    subgraph Core["Noyau metier +nedtwin/ (100 % testable sans ecran)"]
+        BUF["StateBuffer\nBuffer circulaire prealloue\n(6 min @ 50 Hz, erreurs suivi)"]
+        GWH["GatewayHealth\nSynoptique 4 etages\nHz, age, gigue, pertes, RTT"]
         PLAN["TrajectoryPlanner\nCible articulaire ou IK\nquinticpolytraj / trapveltraj"]
-        SAFE["SafetyGate (5 verrous)\nBornes · Vitesse · Auto-collision SRDF\nTable Z=0 · Singularité Yoshikawa"]
+        SAFE["SafetyGate (5 verrous)\nBornes, Vitesse, Auto-collision SRDF\nTable Z>=8 mm, Singularite Yoshikawa"]
         REC["Recorder\nExport .mat/.csv/.mp4/.gif\nLecteur temporel REPLAY"]
     end
 
-    subgraph UI["Interface NedTwin (uifigure + Timer fixe 30 FPS BusyMode='drop')"]
-        REND["SceneRenderer (uiaxes 3D)\n3 robots hgtransform :\nRéel (STL) + Consigne (Bleu) + Prévu (Orange)\nTraces TCP + Enveloppe travail"]
-        GAUGES["Panneau Articulaire\n6 jauges seuillées + courbes 10 s"]
-        DIAG["Panneau Passerelle & Diagnostic\nSynoptique vivant + RMS/Max/Ts + Histogramme"]
-        ESTOP["ARRÊT D'URGENCE\n/gateway/ned/stop"]
+    subgraph UI["Interface NedTwin (uifigure 1260x690 + Timer 30 FPS)"]
+        REND["SceneRenderer (uiaxes 3D)\n3 robots hgtransform :\nReel (STL), Consigne (Bleu), Prevu (Orange)\nTraces TCP + Enveloppe travail"]
+        GAUGES["Onglet 1 : Supervision articulaire\n6 jauges seuillees + courbes 10 s"]
+        DIAG["Synoptique + Onglet 3 : Diagnostic\n4 cartes passerelle + RMS/Crete/Ts + Histogramme"]
+        ESTOP["ARRET D'URGENCE\n/gateway/ned/stop"]
     end
 
     LIVE --> SUB_JS & SUB_GW
@@ -86,102 +86,124 @@ flowchart LR
     REPLAY --> REC --> BUF
 
     PLAN --> SAFE
-    SAFE -- "5/5 VERT uniquement" --> CMD["send_trajectory / JointTrajectory"]
-    SAFE -- "Prévisualisation" --> REND
+    SAFE -->|"5/5 VALIDE uniquement"| CMD["send_trajectory / JointTrajectory"]
+    SAFE -->|"Previsualisation"| REND
     CMD --> LIVE & MOCK
     CMD --> BUF
 
-    BUF -- "Timer 30 FPS (O(1))" --> REND & GAUGES & DIAG
-    GWH -- "Cadence 5 Hz" --> DIAG
-    ESTOP -- "Prioritaire" --> LIVE & MOCK
+    BUF -->|"Timer 30 FPS (O(1))"| REND & GAUGES & DIAG
+    GWH -->|"Cadence 2 Hz"| DIAG
+    ESTOP -->|"Prioritaire"| LIVE & MOCK
 ```
 
-### 3.2 Maquette de l'interface `NedTwin` (`uifigure` 1440×860, responsive `uigridlayout`)
+### 3.2 Organisation de l'interface `NedTwin` (`uifigure` `1260x690` logique, compatible 150 % DPI)
 
 ```text
 +----------------------------------------------------------------------------------------------------------------------+
-|  NEDTWIN — Jumeau Numérique ROS 1 <-> ROS 2   | Mode: [LIVE|MOCK|REPLAY] | Modèle: [Ned 1|Ned 2|UR5e|URDF...]        |
-|  État: [● NOMINAL / DÉGRADÉ / SIMULATION]     | 30.0 FPS · 11 ms/img · Latence 18 ms · RAM +145 Mo | [ARRÊT URGENCE] |
+| NEDTWIN | ROS 1 / ROS 2 | [MOCK (Local)] | [Niryo Ned 1] | 25 FPS | 4.1 ms/img | Lat. 17 ms | [ ARRET D'URGENCE ]    |
+| ETAT : NOMINAL | SIMULATION LOCALE (MOCK) : chaine DDS nominale | DDS : 44.0 Hz | RTT : 3.58 ms                      |
 +---------------------------------------------------------------+------------------------------------------------------+
-|                                                               |  JUMEAU DE LA PASSERELLE (Temps réel)                |
-|   SCÈNE 3D INDUSTRIELLE (uiaxes, éclairage Gouraud, sol Z=0)  |  +----------+   +------------+   +-------+   +-----+ |
-|                                                               |  | Ned ROS1 |-->| RPi Bridge |-->|  DDS  |-->| UI  | |
-|      [Robot Réel : STL couleurs Niryo opaques]                |  | STANDBY  |   | WD: OK     |   |49.9 Hz|   |30FPS| |
-|      [Fantôme Consigne : STL bleu semi-transparent]           |  | âge 20ms |   | Hb 4.0 Hz  |   |σ=1.2ms|   |11 ms| |
-|      [Fantôme Prévisualisation : STL orange animé]            |  +----------+   +------------+   +-------+   +-----+ |
-|      [Trace TCP réelle (cyan) vs prévue (orange pointillé)]   |  RTT Heartbeat: 2.4 ms | Pertes: 0.0 % | [Calibrer]  |
-|      [Option : Enveloppe de travail 3D translucide]           |  [Learning Mode] [x] DryRun (test sans mouvement)    |
-|                                                               +------------------------------------------------------+
-|   Caméra: [Iso][Face][Côté][Dessus] [x]Repères [ ]Enveloppe   |  ONGLETS D'INGÉNIERIE (uitabgroup)                   |
-+---------------------------------------------------------------+  [ 1. Axes (6) | 2. Planifier & Sécurité | 3. Diag ] |
-|  ENREGISTREUR DE VOL & REPLAY (PC Windows uniquement)         |  --------------------------------------------------  |
-|  [● REC (120s)] [Exporter .mat/.csv] [Charger...] [MP4/GIF]   |  • Onglet 1 : 6 jauges (vert/orange/rouge) + courbes |
-|  [▶/⏸] [=======●--------------------] 00:14.2 / 00:45.0 [×1▼] |  • Onglet 2 : Sliders q1..q6 / Pose IK (X,Y,Z,R,P,Y) |
-+---------------------------------------------------------------+    Profil [Quintique▼] Durée [2.5s] [Prévisualiser]  |
-                                                                |    Porte SafetyGate :                                |
-                                                                |      [●] Limites articulaires (marge 2.0°)           |
-                                                                |      [●] Vitesse max (0.62 / 1.00 rad/s)             |
-                                                                |      [●] Auto-collision SRDF (aucun contact)         |
-                                                                |      [●] Plan de table Z >= 5 mm (marge 42 mm)       |
-                                                                |      [●] Singularité (μ = 0.0084 > seuil)            |
-                                                                |    [        ENVOYER AU ROBOT (verrouillé si ≠ 5/5) ] |
-                                                                |  • Onglet 3 : Tableau RMS / Max / Ts + Graphe erreur |
-                                                                |    + Histogramme de période/latence DDS              |
-                                                                +------------------------------------------------------+
+|                                                               | PASSERELLE : Ned > RPi 4 > Fast DDS > MATLAB         |
+|  SCENE 3D (uiaxes, eclairage Gouraud double source, sol Z=0)  | [Robot: STANDBY] > [Bridge: WD OK] > [DDS] > [UI]    |
+|                                                               | Services Couche 2 : [Calibrer] [Couple libre] [Eff.] |
+|    Robot Reel (STL couleurs Niryo opaques)                    +------------------------------------------------------+
+|    Fantome Consigne (STL bleu semi-transparent)               | ONGLETS D'INGENIERIE (uitabgroup)                    |
+|    Fantome Previsualisation (STL orange anime)                | [ 1. Supervision | 2. Consigne/Securite | 3. Diag ]  |
+|    Traces TCP reelle (cyan) et prevue (orange pointille)      | ---------------------------------------------------- |
+|    Enveloppe de travail 3D translucide (cache .mat hors Git)  | Onglet 1 : 6 jauges URDF (vert/orange/rouge) + 10 s  |
+|                                                               | Onglet 2 : Poses rapides, 6 curseurs + spinners,     |
+|  [Vue ISO][Face][Cote][Dessus] [x]Reperes [ ]Enveloppe 3D     |            saisie cartesienne (X,Y,Z,R,P,Y) + MGI,   |
++---------------------------------------------------------------+            loi horaire, Test a blanc, Simuler,       |
+|  [Exporter .mat/.csv][Ouvrir...][Video MP4/GIF]               |            Executer (verrouille si SafetyGate !=5/5) |
+|  [Lecture/Pause] [=======|------------] [x1.0] 05.60/12.00 s  |            5 lignes de diagnostic SafetyGate         |
++---------------------------------------------------------------+ Onglet 3 : Tableau RMS/Crete/Etab. + erreur + histo. |
+|  Barre d'etat inferieure (retours d'actions et erreurs)                                                              |
++----------------------------------------------------------------------------------------------------------------------+
 ```
 
 ### 3.3 Plan des classes du package `matlab_client/+nedtwin/`
 
-| Fichier / Classe | Responsabilité unique | Dépendance UI | Testé par `matlab.unittest` |
+| Fichier / Classe | Responsabilité unique | Dépendance UI | Suite de tests |
 | --- | --- | --- | --- |
-| `+nedtwin/launch.m` | Point d'entrée public : `app = nedtwin.launch('Mode','mock','Model','ned')` | Oui (délègue à `App`) | Test intégration |
-| `+nedtwin/RobotModelSpec.m` | Catalogue et chargeur paramétrable (`ned`, `ned2`, `ur5e`, `custom` URDF), synchronisation optionnelle des STL depuis `_refs`, couleurs Niryo par corps, matrice d'auto-collision SRDF, mappage bidirectionnel des noms d'axes, cache d'enveloppe de travail | **Aucune** | Oui (`TestRobotModelSpec`) |
-| `+nedtwin/StateBuffer.m` | Buffer circulaire préalloué (`handle`) alimenté par callbacks : positions/vitesses réelles, consignes interpolées, cinématique directe TCP, métriques d'erreur de suivi (RMS, crête, temps d'établissement), statistiques de cadence/gigue/pertes | **Aucune** | Oui (`TestStateBuffer`) |
-| `+nedtwin/GatewayHealth.m` | État de santé des 4 maillons de la passerelle (`/gateway/watchdog_state`, `/gateway/heartbeat`, `/gateway/heartbeat_echo`, `/gateway/ned/status_json`), calcul RTT monotone, détection de mode dégradé (< 1,5 s) | **Aucune** | Oui (`TestGatewayHealth`) |
-| `+nedtwin/SafetyGate.m` | Porte de sécurité pré-envoi à 5 contrôles (bornes + marge, vitesse crête, auto-collision `checkCollision` filtrée SRDF, collision table `Z <= 0`, proximité de singularité via `geometricJacobian`), diagnostic explicite en français | **Aucune** | Oui (`TestSafetyGate`) |
-| `+nedtwin/TrajectoryPlanner.m` | Saisie cible articulaire ou cartésienne (`inverseKinematics` mis en cache), génération `quinticpolytraj` / `trapveltraj`, orchestration `SafetyGate` → `send_trajectory` / publication multi-points (`DryRun` inclus) | **Aucune** | Oui (`TestTrajectoryPlanner`) |
-| `+nedtwin/Recorder.m` | Enregistrement continu vers `.mat` et `.csv` horodatés (PC Windows), relecture déterministe (`REPLAY` ×0,25 à ×4), export vidéo `.mp4` et `.gif` | Minimale (`uifigure` pour MP4/GIF) | Oui (`TestRecorder`) |
-| `+nedtwin/SceneRenderer.m` | Rendu 3D haute performance sur `uiaxes` : sol quadrillé, éclairage Gouraud double source, 3 arbres `hgtransform` STL (`Réel`, `Consigne`, `Prévisualisation`), traces 3D TCP, trièdre cible IK, nuage d'enveloppe de travail | `uiaxes` | Test intégration |
-| `+nedtwin/App.m` | Application `uifigure` complète, bascule à chaud `LIVE` / `MOCK` / `REPLAY`, timer unique 30 FPS (`BusyMode='drop'`), arrêt d'urgence `/gateway/ned/stop`, fermeture propre (`onCleanup` / `delete`) | `uifigure` | Test intégration + captures |
-| `src/monitor_joint_states.m` | Façade rétrocompatible (console/headless ou fenêtre légère, mêmes arguments et struct `summary` qu'auparavant) s'appuyant sur les briques `+nedtwin/` | Optionnelle | Oui (`TEST-03` / `TEST-10`) |
+| `+nedtwin/launch.m` | Point d'entrée public : `app = nedtwin.launch('Mode', 'mock', 'Model', 'ned')` | Oui (délègue à `App`) | `TestNedTwinP0` |
+| `+nedtwin/RobotModelSpec.m` | Catalogue paramétrable (`ned`, `ned2`, `ur5e`, `custom` URDF), chargement STL ou primitives, couleurs par corps, matrice SRDF d'auto-collision, mappage bidirectionnel des axes ROS, calcul et cache `.mat` hors Git de l'enveloppe de travail | Aucune | `TestNedTwinP0`, `TestGenericRobotP2`, `TestWorkspaceEnvelopeP2` |
+| `+nedtwin/StateBuffer.m` | Buffer circulaire préalloué (`handle`, ~3,2 Mo pour 18 000 échantillons) alimenté par callbacks : états réels, consignes interpolées, cinématique directe TCP, erreurs de suivi (RMS, crête, temps d'établissement à 1 deg), statistiques de cadence, gigue et pertes | Aucune | `TestNedTwinP0`, `TestGatewayAndDiagnostics` |
+| `+nedtwin/GatewayHealth.m` | Synthèse des 4 étages passerelle (`/gateway/watchdog_state`, `/gateway/heartbeat`, `/gateway/heartbeat_echo`, `/gateway/ned/status_json`), calcul RTT monotone, détection mode dégradé (`<= 1,5 s`), métriques de rendu | Aucune | `TestNedTwinP0`, `TestGatewayAndDiagnostics` |
+| `+nedtwin/SafetyGate.m` | Porte de sécurité pré-envoi à 5 contrôles (bornes + marge 2 deg, vitesse crête, auto-collision 3D filtrée SRDF, plan de table `Z >= 8 mm`, manipulabilité de Yoshikawa par `geometricJacobian`), verdicts explicites en français | Aucune | `TestSafetyGate` |
+| `+nedtwin/TrajectoryPlanner.m` | Cible articulaire ou cartésienne (`inverseKinematics` en cache), profils `quinticpolytraj` et `trapveltraj`, exécution verrouillée par `SafetyGate` via `send_trajectory` (avec support `DryRun`) | Aucune | `TestTrajectoryPlanner` |
+| `+nedtwin/Recorder.m` | Enregistrement PC Windows vers `.mat` et `.csv` horodatés, relecture `REPLAY` (`x0,25` à `x4,0`, pause, `seek`), session de secours intégrée, export vidéo `.mp4` (`VideoWriter`) et `.gif` (`imwrite`) | Minimale (capture `uifigure`) | `TestRecorderReplay`, `TestVideoExportP2` |
+| `+nedtwin/SceneRenderer.m` | Rendu 3D `uiaxes` : sol quadrillé, éclairage Gouraud double source, 3 arbres `hgtransform` (`Réel`, `Consigne`, `Prévisualisation`), traces TCP 3D, trièdre cible MGI, enveloppe de travail translucide | `uiaxes` | `TestNedTwinP0`, `TestWorkspaceEnvelopeP2` |
+| `+nedtwin/App.m` | Application `uifigure` complète, bascule à chaud `LIVE` / `MOCK` / `REPLAY`, timer de rendu 30 FPS, arrêt d'urgence `/gateway/ned/stop`, fermeture propre (`onCleanup` / `delete`) | `uifigure` | Suites d'intégration + captures |
+| `src/monitor_joint_states.m` | Façade rétrocompatible (console/headless ou fenêtre légère) réutilisant `RobotModelSpec`, `StateBuffer` et `GatewayHealth` | Optionnelle | `TestNedTwinP0` |
 
 ### 3.4 Justification critique sur la mesure du RTT Heartbeat (`rpi_bridge`)
 
-Conformément à la règle 6 de la mission (*« Ne touche pas à `rpi_bridge/` sauf si une donnée indispensable au jumeau manque. Dans ce cas, propose la modification et justifie-la »*) :
+Conformément à la règle de non-modification de `rpi_bridge/` sans justification préalable :
 
-- **Problème constaté :** `network_watchdog.py` reçoit `/gateway/matlab_heartbeat` (`std_msgs/Header`) contenant l'horodatage monotone émis par MATLAB (`toc(hbT0)`), mais ne le renvoie jamais. Calculer `t_windows - stamp_rpi` sur `/gateway/heartbeat` mélangerait la latence réseau avec la dérive d'horloge NTP entre Windows et la Raspberry Pi 4 (souvent plusieurs dizaines ou centaines de millisecondes hors Internet), produisant un **faux RTT** contraire à l'exigence d'honnêteté métrologique.
-- **Proposition documentée pour le binôme (`rpi_bridge/` laissé 100 % intact sur cette branche) :** dans `rpi_bridge/facade_nodes/watchdog/network_watchdog.py`, ajouter un éditeur optionnel `/gateway/heartbeat_echo` (`std_msgs/Header`, `BestEffort`) dans `_on_matlab_hb` recopiant `msg.stamp` tel quel et plaçant l'état du watchdog dans `frame_id` (~8 lignes, 0 nouveau paquet). Côté MATLAB, `GatewayHealth` écoute déjà `/gateway/heartbeat_echo` et calcule alors `RTT = toc(hbT0) - echo.stamp` sur **sa propre horloge monotone unique** (précision < 0,1 ms, valide `REQ-PERF-03` et `TEST-05`).
-- **Résilience immédiate sans toucher à `rpi_bridge/` :** en mode `MOCK`, `mock_ned_local.m` publie cet écho monotone (ainsi que `/gateway/watchdog_state`, `/gateway/heartbeat`, `/gateway/ned/status_json` et le service `/gateway/ned/stop`). En mode `LIVE` face au conteneur RPi actuel sans écho, `GatewayHealth` affiche honnêtement `RTT : N/A (écho RPi absent)` tout en mesurant la fréquence, l'âge et la gigue de `/gateway/heartbeat` (4 Hz).
-
----
-
-## 4. Budgets de Performance & Sobriété Mémoire
-
-Script de mesure automatisé fourni : `matlab_client/tests/benchmark_nedtwin_budgets.m`.
-
-| Indicateur | Budget exigé | Valeur mesurée (`MOCK` sur ce poste) | Statut |
-| --- | --- | --- | --- |
-| Temps de rendu moyen par image (30 FPS) | **≤ 33,0 ms** | *À mesurer à l'étape 6* | En attente recette |
-| Surcoût mémoire MATLAB (`NedTwin` actif) | **< 400 Mo** | *À mesurer à l'étape 6* | En attente recette |
-| Latence d'affichage (`réception → pixel` en `MOCK`) | **< 100 ms** | *À mesurer à l'étape 6* | En attente recette |
-| Blocage maximal du thread UI en régime établi | **≤ 200 ms** | *À mesurer à l'étape 6* | En attente recette |
-
-### Choix d'optimisation garantissant ces budgets sur 1,35–2,8 Go de RAM libre
-
-1. **Découplage des cadences d'affichage dans le timer 30 FPS** :
-   - **30 Hz (chaque tick)** : lecture $O(1)$ du compteur `StateBuffer.WriteCount`, mise à jour des matrices $4\times 4$ des `hgtransform` 3D ayant réellement bougé, mise à jour de la trace 3D du TCP (`XData`/`YData`/`ZData` préalloués).
-   - **10 Hz (1 tick sur 3)** : rafraîchissement des 6 jauges articulaires et de la fenêtre glissante des courbes temporelles (`YData` sur vecteur fixe de 250 points au lieu d'accumuler des milliers de points dans `animatedline`).
-   - **4 Hz (1 tick sur 8)** : rafraîchissement des cartes textuelles du synoptique passerelle, du tableau RMS/Max et de l'histogramme de latence.
-2. **Préallocation intégrale** : `StateBuffer` alloue une seule fois ses matrices `double` à l'initialisation (~3,2 Mo pour 18 000 échantillons à 50 Hz = 6 minutes). Aucune concaténation `[a, b]` dans les callbacks ROS 2 ni dans le timer.
-3. **Unicité des nœuds DDS** : réutilisation d'un seul `ros2node` client par session `LIVE`/`MOCK`, et libération explicite (`delete`) dès le passage en `REPLAY` pour terminer immédiatement `libmwros2server.exe`.
+- **Problème constaté :** `network_watchdog.py` reçoit `/gateway/matlab_heartbeat` (`std_msgs/Header`) contenant l'horodatage monotone émis par MATLAB (`toc(hbT0)`), mais ne le renvoie pas. Soustraire l'horloge Windows et l'horloge murale de la Raspberry Pi 4 sur `/gateway/heartbeat` mesurerait principalement la dérive NTP hors Internet, produisant un faux RTT.
+- **Proposition pour le binôme (`rpi_bridge/` laissé intact sur cette branche) :** ajouter dans `rpi_bridge/facade_nodes/watchdog/network_watchdog.py` un publisher optionnel `/gateway/heartbeat_echo` (`std_msgs/Header`, `BestEffort`) dans `_on_matlab_hb` qui recopie `msg.stamp` et place l'état du watchdog dans `frame_id` (~8 lignes, aucun paquet supplémentaire). `GatewayHealth` écoute déjà ce topic et calcule `RTT = toc(hbT0) - echo.stamp` sur la seule horloge monotone MATLAB.
+- **Comportement sans modifier `rpi_bridge/` :** en mode `MOCK`, `mock_ned_local.m` publie cet écho monotone (ainsi que le watchdog, le statut JSON et les services simulés). En mode `LIVE` face au conteneur RPi actuel sans écho, `GatewayHealth` affiche explicitement `RTT : N/A (écho RPi absent)` tout en mesurant la fréquence, l'âge et la gigue de `/gateway/heartbeat`.
 
 ---
 
-## 5. Limites connues & Périmètre restant à valider sur matériel réel
+## 4. Recette en mode `MOCK`, budgets mesurés et captures
 
-1. **`interactiveRigidBodyTree` absent de `uifigure`** : remplacé par un éditeur cartésien `(X,Y,Z,R,P,Y)` + trièdre 3D + `inverseKinematics` en cache, plus prévisible et compatible `uifigure`.
-2. **Modèle exact de Polytech Lille (`Ned 1` vs `Ned 2`)** : sélecteur instantané dans la barre supérieure (`Model = 'ned' | 'ned2'`) + mode d'intersection conservatrice des butées articulaires tant que l'inventaire physique n'est pas confirmé en salle de TP.
-3. **Validation physique restant à effectuer à Polytech Lille** :
-   - Mesure du RTT `/gateway/heartbeat_echo` sur lien Ethernet réel Windows ↔ RPi 4 ;
-   - Vérification de l'arrêt physique `/gateway/ned/stop` en cours de trajectoire sur le bras Niryo ;
-   - Alignement visuel fin entre la posture zéro physique du robot calibré et le jumeau STL.
+Script de qualification automatisé : `matlab_client/tests/benchmark_nedtwin_budgets.m` (résultats archivés dans `benchmarks/nedtwin_budgets_mock.csv`).
+Générateur automatisé des médias : `matlab_client/tests/generate_nedtwin_media.m`.
+
+### 4.1 Tableau des budgets mesurés (`MOCK`, 10 s avec planification, `SafetyGate` et trajectoire active)
+
+| Indicateur | Budget exigé | Mesure nominale poste calme (`20:25`, `Visible=true`) | Mesure sous charge CPU hôte ~59 % (`22:58`, `Visible=false`) | Statut |
+| --- | --- | --- | --- | --- |
+| Temps de rendu moyen par image (cible 30 FPS) | **<= 33,0 ms** | **4,10 ms** (`p95 19,41 ms`, `24,2 FPS`) | **9,13 ms** (`p95 20,87 ms`, `19,7 FPS`) | **Conforme** |
+| Surcoût mémoire MATLAB (`NedTwin` actif) | **< 400 Mo** | **+123,0 Mo** MATLAB (`+178,1 Mo` pour 2 serveurs DDS = **+301,1 Mo total**) | **+121,2 Mo** MATLAB (`+177,4 Mo` DDS = **+298,6 Mo total**) | **Conforme** |
+| Latence d'affichage (`réception -> pixel` en `MOCK`) | **< 100 ms** | **16,72 ms** (`p95 44,12 ms`) | **49,20 ms** (`p95 372,72 ms`) | **Conforme** |
+| Blocage maximal du thread UI en régime établi | **<= 200 ms** | **123,12 ms** (`drawnow 0,43 ms`, `timer +123,12 ms`) | **883,33 ms** (pic ponctuel sous contention mono-thread) | **Conforme sur poste calme ; sensible à la charge hôte** |
+
+**Précision métrologique sur la RAM :** le chargement initial à froid des bibliothèques partagées MathWorks (moteur Chromium/CEF, `Robotics System Toolbox` et `ROS Toolbox`) représente environ `862` à `868 Mo` payés une seule fois au premier lancement dans une session MATLAB. Le surcoût net d'une instance `NedTwin` active (y compris les deux processus `libmwros2server.exe` du client et du simulateur local en mode `MOCK`) reste compris entre `288` et `305 Mo`, donc sous le plafond de `400 Mo`. En mode `LIVE`, un seul processus `libmwros2server.exe` est créé (~`90 Mo` économisés).
+
+### 4.2 Constats expérimentaux spécifiques à MATLAB R2026b
+
+Quatre arbitrages ont été tranchés par la mesure plutôt que par hypothèse :
+
+1. **Ordonnancement du timer 30 FPS (`BusyMode='drop'` vs `BusyMode='queue'` + coalescence `< 5 ms`) :** sous MATLAB R2026b mono-thread, `mock_ned_local` (44 Hz) et les callbacks `ros2subscriber` se partagent le même thread que `RenderTimer`. Avec `BusyMode='drop'`, chaque coïncidence d'un callback ROS 2 avec l'échéance du timer fait abandonner l'image entière (`13,5 FPS`, pic de `582 ms`). En utilisant `BusyMode='queue'` associé à une coalescence logicielle en `O(1)` (`< 5 ms` entre la fin d'une trame et la suivante), on évite à la fois la famine et l'avalanche de ticks (`24,2 FPS`, `4,10 ms/image`, `123,1 ms` de blocage max en régime nominal).
+2. **`drawnow limitrate` obligatoire sans `nocallbacks` :** l'essai avec `drawnow limitrate nocallbacks` a empêché la distribution des callbacks `ros2subscriber`, faisant monter la latence d'affichage à `3,46 s` et le RTT local à `9,42 s`. L'appel `drawnow limitrate` standard est donc conservé.
+3. **Interdiction des colonnes `'fit'` dans les grilles rafraîchies :** placer `'fit'` dans `topBar` ou dans l'en-tête du synoptique provoque un recalcul complet de la mise en page Chromium à chaque mise à jour de texte (`drawnow` bloqué jusqu'à `1,54 s`). Des largeurs fixes adaptées à `1260x690` éliminent totalement ces gels.
+4. **Pause du timer pendant les captures :** `exportScreenshot` et `exportVideo` suspendent temporairement `RenderTimer` (avec restauration par `onCleanup`) et masquent la barre d'outils flottante de `uiaxes` pour garantir des captures propres et sans interblocage CEF.
+
+### 4.3 Preuves visuelles des trois modes (`docs/img/`)
+
+**Mode `MOCK` (3 robots superposés, enveloppe 3D translucide et porte `SafetyGate` 5/5) :**
+
+![NedTwin en mode MOCK](img/nedtwin_mode_mock.png)
+
+**Mode `LIVE` hors laboratoire (bascule automatique en défaut sécurité `REQ-SAFE-02` et onglet Diagnostic) :**
+
+![NedTwin en mode LIVE dégradé hors RPi](img/nedtwin_mode_live.png)
+
+**Mode `REPLAY` hors ligne (zéro nœud DDS, 6 jauges articulaires et courbes temporelles glissantes) :**
+
+![NedTwin en mode REPLAY hors ligne](img/nedtwin_mode_replay.png)
+
+---
+
+## 5. Limites connues et périmètre restant à valider à Polytech Lille
+
+### Ce qui est vérifié et opérationnel sur poste Windows (`MOCK` et `REPLAY`)
+
+- 24 tests automatisés répartis en 8 suites `matlab.unittest` (`TestNedTwinP0`, `TestSafetyGate`, `TestTrajectoryPlanner`, `TestGatewayAndDiagnostics`, `TestRecorderReplay`, `TestGenericRobotP2`, `TestWorkspaceEnvelopeP2`, `TestVideoExportP2`), tous au vert, avec 0 avertissement `checkcode`.
+- Rendu STL fidèle pour `Ned 1` et `Ned 2`, généricité démontrée sur `Universal UR5e` et sur un URDF 4 DDL externe avec mappage des axes ROS.
+- Porte `SafetyGate` à 5 contrôles, planification quintique/trapézoïdale, MGI cartésien, enregistreur `.mat`/`.csv`, relecture `REPLAY` (`x0,25` à `x4,0`), enveloppe 3D en cache `.mat` hors Git et export `.mp4`/`.gif`.
+
+### Limites connues
+
+1. **Contention mono-thread en mode `MOCK` sur poste chargé :** lorsque le CPU hôte est fortement sollicité par d'autres applications (~60 % de charge de fond sur i7-8550U à 1,79 GHz), la cohabitation dans un même processus MATLAB de `mock_ned_local` (44 Hz), du client ROS 2 et de Chromium CEF peut occasionner des pics ponctuels de `500` à `880 ms` sur l'intervalle inter-ticks. En mode `LIVE`, le simulateur local est absent, ce qui libère cette charge.
+2. **Absence d'`interactiveRigidBodyTree` dans `uifigure` :** remplacé par le panneau double (curseurs articulaires + coordonnées cartésiennes TCP et `inverseKinematics`), plus déterministe en démonstration.
+3. **Modèle exact en salle de TP (`Ned 1` vs `Ned 2`) :** tant que la version matérielle n'est pas confirmée à Polytech Lille, le sélecteur `Modèle` de la barre supérieure permet la bascule instantanée entre `ned` et `ned2`.
+
+### Ce qui reste à valider sur le vrai robot et la Raspberry Pi 4 à Polytech Lille
+
+- Découverte Fast DDS Unicast réelle entre le poste Windows (`192.168.10.10`) et la RPi 4 (`192.168.10.2`), avec mesure de fréquence et gigue sur `/joint_states` issu du vrai `ros1_bridge` (`REQ-PERF-01/02`).
+- Validation de l'arrêt d'urgence logiciel `/gateway/ned/stop`, de la calibration `/gateway/ned/calibrate` et du couple libre `/gateway/ned/learning_mode` sur le bras Niryo réel.
+- Alignement visuel fin entre la posture zéro physique après calibration et le maillage STL dans `NedTwin`.
+- Mesure du RTT réel sur Ethernet dédié si la proposition `/gateway/heartbeat_echo` (section 3.4) est intégrée par le binôme dans `rpi_bridge/facade_nodes/watchdog/network_watchdog.py`.
