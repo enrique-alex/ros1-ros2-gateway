@@ -7,10 +7,10 @@
 Supervise and command ROS 1 robots (including Niryo Ned / Ned 2 and generic manipulators) from MATLAB on Windows with zero `ros2genmsg`, deterministic Fast DDS Unicast networking, and pre-send safety verification.
 
 [![Build Multi-Arch Bridge Images](https://github.com/enrique-alex/ros1-ros2-gateway/actions/workflows/build-rpi-arm64.yml/badge.svg)](https://github.com/enrique-alex/ros1-ros2-gateway/actions/workflows/build-rpi-arm64.yml)
-![ROS 2 Jazzy](https://img.shields.io/badge/ROS%202-Jazzy%20(Fast%20DDS%202.14.5)-22314E)
+![ROS 2 Jazzy](https://img.shields.io/badge/ROS_2-Jazzy_Fast_DDS_2.14.5-22314E?logo=ros&logoColor=white)
 ![MATLAB R2026b](https://img.shields.io/badge/MATLAB-R2026b-0076A8)
-![Platform ARM64](https://img.shields.io/badge/Target-Raspberry%20Pi%204%20ARM64%20(16%20GB%20SD)-C51A4A)
-![Status WIP](https://img.shields.io/badge/Status-Work%20in%20Progress-D97706)
+![Raspberry Pi 4 ARM64](https://img.shields.io/badge/Raspberry_Pi_4-ARM64_16GB_SD-C51A4A?logo=raspberrypi&logoColor=white)
+![Status WIP](https://img.shields.io/badge/Status-Work_in_Progress-D97706)
 [![License: MIT](https://img.shields.io/badge/License-MIT-16A34A)](LICENSE)
 
 </div>
