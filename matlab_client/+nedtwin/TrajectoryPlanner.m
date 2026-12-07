@@ -182,6 +182,109 @@ classdef TrajectoryPlanner < handle
             obj.HasValidPlan = verdict.IsAllowed;
         end
 
+        function plan = planMultiWaypointTrajectory(obj, qStart, waypointsMat, segDurationSec, profileType, samplesPerSeg)
+        %PLANMULTIWAYPOINTTRAJECTORY Enchaîne une séquence de points appris (mode apprentissage) validée par SafetyGate.
+            if nargin < 4 || isempty(segDurationSec)
+                segDurationSec = 2.0;
+            end
+            if nargin < 5 || isempty(profileType)
+                profileType = 'quintic';
+            end
+            if nargin < 6 || isempty(samplesPerSeg)
+                samplesPerSeg = 18;
+            end
+
+            N = obj.ModelSpec.NumJoints;
+            if isempty(qStart) || numel(qStart) ~= N || any(~isfinite(qStart(:)))
+                qStartCol = obj.ModelSpec.HomeConfig;
+            else
+                qStartCol = double(qStart(:));
+            end
+
+            wp = double(waypointsMat);
+            if isempty(wp) || size(wp, 1) ~= N
+                error('nedtwin:TrajectoryPlanner:EmptyWaypoints', ...
+                    'La séquence d''apprentissage ne contient aucun point compatible (%d axes).', N);
+            end
+
+            K = size(wp, 2);
+            segDur = max(0.5, double(segDurationSec));
+            mSeg = max(8, round(double(samplesPerSeg)));
+            prof = lower(char(strtrim(string(profileType))));
+            useTrap = startsWith(prof, 'trap');
+            if useTrap
+                prof = 'trapezoidal';
+            else
+                prof = 'quintic';
+            end
+
+            allQ = [qStartCol, wp];
+            totalPts = K * (mSeg - 1) + 1;
+            Q = zeros(N, totalPts);
+            Qd = zeros(N, totalPts);
+            Qdd = zeros(N, totalPts);
+            tVec = zeros(1, totalPts);
+
+            writePos = 1;
+            tOffset = 0.0;
+            for seg = 1:K
+                qa = allQ(:, seg);
+                qb = allQ(:, seg + 1);
+                tSeg = linspace(0.0, segDur, mSeg);
+                if max(abs(qb - qa)) < 1e-6
+                    qS = repmat(qb, 1, mSeg);
+                    qdS = zeros(N, mSeg);
+                    qddS = zeros(N, mSeg);
+                elseif useTrap
+                    [qS, qdS, qddS] = trapveltraj([qa, qb], mSeg, 'EndTime', segDur);
+                else
+                    [qS, qdS, qddS] = quinticpolytraj([qa, qb], [0.0, segDur], tSeg);
+                end
+
+                if seg == 1
+                    idxDst = 1:mSeg;
+                    idxSrc = 1:mSeg;
+                else
+                    idxDst = writePos:(writePos + mSeg - 2);
+                    idxSrc = 2:mSeg;
+                end
+                Q(:, idxDst) = qS(:, idxSrc);
+                Qd(:, idxDst) = qdS(:, idxSrc);
+                Qdd(:, idxDst) = qddS(:, idxSrc);
+                tVec(idxDst) = tOffset + tSeg(idxSrc);
+                writePos = idxDst(end) + 1;
+                tOffset = tOffset + segDur;
+            end
+
+            tcpPath = zeros(3, totalPts);
+            for k = 1:totalPts
+                [~, tcpPos] = obj.ModelSpec.forwardKinematics(Q(:, k));
+                tcpPath(:, k) = tcpPos;
+            end
+            qGoalCol = Q(:, end);
+            [~, ~, goalTform] = obj.ModelSpec.forwardKinematics(qGoalCol);
+
+            verdict = obj.SafetyGate.evaluate(Q, Qd, tVec, qStartCol);
+
+            plan = struct( ...
+                'ProfileType', prof, ...
+                'DurationSec', tVec(end), ...
+                'TimeSec', tVec, ...
+                'Q', Q, ...
+                'Qd', Qd, ...
+                'Qdd', Qdd, ...
+                'QStart', qStartCol, ...
+                'QGoal', qGoalCol, ...
+                'TcpPath', tcpPath, ...
+                'GoalTform', goalTform, ...
+                'Verdict', verdict, ...
+                'SafetySignature', []);
+            plan.SafetySignature = obj.computePlanSignature(plan);
+
+            obj.LastPlan = plan;
+            obj.HasValidPlan = verdict.IsAllowed;
+        end
+
         function sendReport = executePlan(obj, plan, conn, stateBuffer, dryRun)
         %EXECUTEPLAN Publie une trajectoire UNIQUEMENT si SafetyGate a donné son feu vert (5/5).
             if nargin < 5 || isempty(dryRun)
@@ -257,6 +360,8 @@ classdef TrajectoryPlanner < handle
                 double(sg.SafetyMarginDeg), double(sg.MaxVelRadPerSec), ...
                 double(sg.TableZMeters), double(sg.TableClearanceMeters), ...
                 double(sg.ManipulabilityMin), double(sg.MaxCollisionKeyframes), ...
+                double(sg.EnableSelfCollisionCheck), double(sg.EnableTableCheck), ...
+                double(sg.BlockOnSingularity), ...
                 double(sum(double(char(obj.ModelSpec.ModelKey))))];
         end
     end

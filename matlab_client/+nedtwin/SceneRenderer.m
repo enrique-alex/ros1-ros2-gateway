@@ -197,7 +197,7 @@ classdef SceneRenderer < handle
             q0 = obj.ModelSpec.HomeConfig;
             obj.setCommandGhostPose(q0, true);
             obj.setPreviewGhostPose(q0, true);
-            drawnow;
+            drawnow limitrate;
             obj.setCommandGhostPose([], false);
             obj.setPreviewGhostPose([], false);
         end

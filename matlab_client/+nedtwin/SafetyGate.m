@@ -16,6 +16,9 @@ classdef SafetyGate < handle
         TableClearanceMeters double = 0.008
         ManipulabilityMin double = 0.00035
         MaxCollisionKeyframes double = 5
+        EnableSelfCollisionCheck logical = true
+        EnableTableCheck logical = true
+        BlockOnSingularity logical = true
         InterPoseYieldFcn = []
     end
 
@@ -81,6 +84,21 @@ classdef SafetyGate < handle
             obj.TableAllowedBodyMask = tableMask;
         end
 
+        function resetDefaults(obj, blockOnSingularity)
+        %RESETDEFAULTS Restaure les seuils de sécurité prudents du modèle actif.
+            if nargin < 2
+                blockOnSingularity = false;
+            end
+            obj.SafetyMarginDeg = obj.ModelSpec.SafetyMarginDeg;
+            obj.MaxVelRadPerSec = obj.ModelSpec.DefaultMaxVelRad;
+            obj.TableZMeters = 0.0;
+            obj.TableClearanceMeters = 0.008;
+            obj.ManipulabilityMin = obj.ModelSpec.ManipulabilityMin;
+            obj.EnableSelfCollisionCheck = true;
+            obj.EnableTableCheck = true;
+            obj.BlockOnSingularity = logical(blockOnSingularity);
+        end
+
         function verdict = evaluate(obj, qWaypoints, qdWaypoints, tVecSec, qCurrent)
         %EVALUATE Exécute les 5 contrôles et retourne un verdict structuré et explicite.
             tEval = tic;
@@ -96,18 +114,18 @@ classdef SafetyGate < handle
                 qCurrent = [];
             end
 
-            checks = repmat(struct('Id', '', 'Label', '', 'Passed', false, 'DetailFr', ''), 5, 1);
+            checks = repmat(struct('Id', '', 'Label', '', 'Passed', false, 'Warning', false, 'DetailFr', ''), 5, 1);
 
             % [1] Validité numérique et limites articulaires URDF
             [c1Pass, c1Txt, qMat] = obj.checkJointLimits(qWaypoints, N);
             checks(1) = struct('Id', 'limits', 'Label', 'Limites articulaires URDF', ...
-                'Passed', c1Pass, 'DetailFr', c1Txt);
+                'Passed', c1Pass, 'Warning', false, 'DetailFr', c1Txt);
 
             if ~c1Pass && isempty(qMat)
                 % Entrée malformée (NaN / Inf / dimension invalide) : court-circuiter proprement
                 for k = 2:5
                     checks(k) = struct('Id', sprintf('skip_%d', k), ...
-                        'Label', defaultCheckLabel(k), 'Passed', false, ...
+                        'Label', defaultCheckLabel(k), 'Passed', false, 'Warning', false, ...
                         'DetailFr', 'Non évalué : cible numérique invalide.');
                 end
                 verdict = assembleVerdict(checks, toc(tEval) * 1000.0);
@@ -117,7 +135,7 @@ classdef SafetyGate < handle
             % [2] Vitesse articulaire maximale
             [c2Pass, c2Txt] = obj.checkVelocities(qMat, qdWaypoints, tVecSec, qCurrent);
             checks(2) = struct('Id', 'velocity', 'Label', 'Vitesse articulaire max', ...
-                'Passed', c2Pass, 'DetailFr', c2Txt);
+                'Passed', c2Pass, 'Warning', false, 'DetailFr', c2Txt);
 
             % Sélectionner jusqu'à MaxCollisionKeyframes poses uniformément réparties de 1 à M
             M = size(qMat, 2);
@@ -128,19 +146,19 @@ classdef SafetyGate < handle
             end
 
             % [3 & 4] Auto-collision SRDF et collision plan de table
-            [c3Pass, c3Txt, c4Pass, c4Txt] = obj.checkCollisionsAndTable(qMat, tVecSec, keyIdx);
+            [c3Pass, c3Warn, c3Txt, c4Pass, c4Warn, c4Txt] = obj.checkCollisionsAndTable(qMat, tVecSec, keyIdx);
             checks(3) = struct('Id', 'self_collision', 'Label', 'Auto-collision 3D (SRDF)', ...
-                'Passed', c3Pass, 'DetailFr', c3Txt);
+                'Passed', c3Pass, 'Warning', c3Warn, 'DetailFr', c3Txt);
             checks(4) = struct('Id', 'table_collision', 'Label', 'Garde au sol / Table (Z)', ...
-                'Passed', c4Pass, 'DetailFr', c4Txt);
+                'Passed', c4Pass, 'Warning', c4Warn, 'DetailFr', c4Txt);
 
             % [5] Proximité de singularité (Yoshikawa)
             if isa(obj.InterPoseYieldFcn, 'function_handle')
                 obj.InterPoseYieldFcn();
             end
-            [c5Pass, c5Txt, minManip] = obj.checkSingularity(qMat, tVecSec, keyIdx);
+            [c5Pass, c5Warn, c5Txt, minManip] = obj.checkSingularity(qMat, tVecSec, keyIdx);
             checks(5) = struct('Id', 'singularity', 'Label', 'Proximité singularité (J)', ...
-                'Passed', c5Pass, 'DetailFr', c5Txt);
+                'Passed', c5Pass, 'Warning', c5Warn, 'DetailFr', c5Txt);
 
             verdict = assembleVerdict(checks, toc(tEval) * 1000.0);
             verdict.MinManipulability = minManip;
@@ -249,24 +267,35 @@ classdef SafetyGate < handle
             detailFr = sprintf('OK : vitesse crête %.2f rad/s <= %.2f rad/s.', peakVel, obj.MaxVelRadPerSec);
         end
 
-        function [selfOk, selfTxt, tableOk, tableTxt] = checkCollisionsAndTable(obj, qMat, tVecSec, keyIdx)
+        function [selfOk, selfWarn, selfTxt, tableOk, tableWarn, tableTxt] = checkCollisionsAndTable(obj, qMat, tVecSec, keyIdx)
             spec = obj.ModelSpec;
             B = spec.NumBodies;
             allNames = [spec.BodyNames(:); {spec.Tree.BaseName}];
             srdfMask = spec.SelfCollisionCheckMask;
             tableMask = obj.TableAllowedBodyMask;
 
+            checkSelf = logical(obj.EnableSelfCollisionCheck);
+            checkTable = logical(obj.EnableTableCheck);
+
             topZ = obj.TableZMeters + obj.TableClearanceMeters;
             topZBox = obj.TableZMeters + obj.TableClearanceMeters;
             obj.TableCollisionBox.Pose = trvec2tform([0.0, 0.0, topZBox - 0.06]);
 
             selfOk = true;
+            selfWarn = ~checkSelf;
             selfTxt = '';
             tableOk = true;
+            tableWarn = ~checkTable;
             tableTxt = '';
             minTableClearanceMm = Inf;
             tVec = resolveTimeVector(tVecSec, size(qMat, 2));
             hasYield = isa(obj.InterPoseYieldFcn, 'function_handle');
+
+            if ~checkSelf && ~checkTable
+                selfTxt = 'Auto-collision 3D désactivée par l''opérateur.';
+                tableTxt = 'Garde plan de table désactivée par l''opérateur.';
+                return;
+            end
 
             for ii = 1:numel(keyIdx)
                 if hasYield && ii > 1
@@ -277,36 +306,40 @@ classdef SafetyGate < handle
                 tk = tVec(col);
 
                 % 1) Vérification analytique rapide de la hauteur Z des origines mobiles + TCP
-                [Tbodies, tcpPos] = spec.forwardKinematics(qk);
-                minZFrame = tcpPos(3);
-                worstFrameName = spec.EndEffectorName;
-                for b = 1:B
-                    if tableMask(b)
-                        zb = Tbodies(3, 4, b);
-                        if zb < minZFrame
-                            minZFrame = zb;
-                            worstFrameName = spec.BodyNames{b};
+                if checkTable
+                    [Tbodies, tcpPos] = spec.forwardKinematics(qk);
+                    minZFrame = tcpPos(3);
+                    worstFrameName = spec.EndEffectorName;
+                    for b = 1:B
+                        if tableMask(b)
+                            zb = Tbodies(3, 4, b);
+                            if zb < minZFrame
+                                minZFrame = zb;
+                                worstFrameName = spec.BodyNames{b};
+                            end
                         end
                     end
-                end
-                clearanceMm = (minZFrame - obj.TableZMeters) * 1000.0;
-                if clearanceMm < minTableClearanceMm
-                    minTableClearanceMm = clearanceMm;
-                end
+                    clearanceMm = (minZFrame - obj.TableZMeters) * 1000.0;
+                    if clearanceMm < minTableClearanceMm
+                        minTableClearanceMm = clearanceMm;
+                    end
 
-                if tableOk && minZFrame < topZ
-                    tableOk = false;
-                    tableTxt = sprintf('Refus : %s descend à Z = %.1f mm (< seuil sécurité %.1f mm) à t = %.2f s.', ...
-                        worstFrameName, minZFrame * 1000.0, topZ * 1000.0, tk);
+                    if tableOk && minZFrame < topZ
+                        tableOk = false;
+                        tableTxt = sprintf('Refus : %s descend à Z = %.1f mm (< seuil sécurité %.1f mm) à t = %.2f s.', ...
+                            worstFrameName, minZFrame * 1000.0, topZ * 1000.0, tk);
+                    end
                 end
 
                 % 2) Vérification géométrique 3D complète (checkCollision STL / primitives)
-                if obj.HasCollisionBodies && (selfOk || tableOk)
+                needSelf = checkSelf && selfOk;
+                needTable = checkTable && tableOk;
+                if obj.HasCollisionBodies && (needSelf || needTable)
                     [~, sepDist] = checkCollision(spec.Tree, qk, {obj.TableCollisionBox}, ...
                         'SkippedSelfCollisions', 'parent', 'Exhaustive', 'on');
 
                     % Auto-collision filtrée par la matrice SRDF officielle (évaluée indépendamment de la table)
-                    if selfOk
+                    if needSelf
                         selfBlock = sepDist(1:(B + 1), 1:(B + 1));
                         hitSelf = isnan(selfBlock) & srdfMask;
                         if any(hitSelf(:))
@@ -321,7 +354,7 @@ classdef SafetyGate < handle
                     end
 
                     % Collision des maillages mobiles avec le volume de la table (dernière colonne)
-                    if tableOk
+                    if needTable
                         worldCol = sepDist(1:(B + 1), end);
                         hitTableIdx = find(isnan(worldCol) & tableMask, 1, 'first');
                         if ~isempty(hitTableIdx)
@@ -332,21 +365,25 @@ classdef SafetyGate < handle
                     end
                 end
 
-                if ~selfOk && ~tableOk
+                if (~checkSelf || ~selfOk) && (~checkTable || ~tableOk)
                     break;
                 end
             end
 
-            if selfOk
+            if ~checkSelf
+                selfTxt = 'Auto-collision 3D désactivée par l''opérateur.';
+            elseif selfOk
                 selfTxt = sprintf('OK : aucune auto-collision sur %d poses vérifiées.', numel(keyIdx));
             end
-            if tableOk
+            if ~checkTable
+                tableTxt = 'Garde plan de table désactivée par l''opérateur.';
+            elseif tableOk
                 tableTxt = sprintf('OK : garde au sol minimale Z = %.0f mm (> %.0f mm).', ...
                     minTableClearanceMm, topZ * 1000.0);
             end
         end
 
-        function [ok, detailFr, minManip] = checkSingularity(obj, qMat, tVecSec, keyIdx)
+        function [ok, isWarn, detailFr, minManip] = checkSingularity(obj, qMat, tVecSec, keyIdx)
             spec = obj.ModelSpec;
             minManip = Inf;
             worstTime = 0.0;
@@ -377,13 +414,22 @@ classdef SafetyGate < handle
             end
 
             if minManip < obj.ManipulabilityMin
-                ok = false;
-                detailFr = sprintf('Refus : proximité de singularité à t = %.2f s (Yoshikawa mu = %.5f < %.5f).', ...
-                    worstTime, minManip, obj.ManipulabilityMin);
+                if obj.BlockOnSingularity
+                    ok = false;
+                    isWarn = false;
+                    detailFr = sprintf('Refus : proximité de singularité à t = %.2f s (Yoshikawa mu = %.5f < %.5f).', ...
+                        worstTime, minManip, obj.ManipulabilityMin);
+                else
+                    ok = true;
+                    isWarn = true;
+                    detailFr = sprintf('Singularité poignet/coude à t = %.2f s (mu = %.5f < %.5f) : autorisé en espace articulaire.', ...
+                        worstTime, minManip, obj.ManipulabilityMin);
+                end
                 return;
             end
 
             ok = true;
+            isWarn = false;
             detailFr = sprintf('OK : éloigné des singularités (mu_min = %.4f >= %.4f).', ...
                 minManip, obj.ManipulabilityMin);
         end
@@ -414,15 +460,22 @@ end
 
 function verdict = assembleVerdict(checks, evalMs)
     passedFlags = [checks.Passed];
+    warnFlags = [checks.Warning];
     allGreen = all(passedFlags);
     if allGreen
-        summaryFr = sprintf('AUTORISÉ (5/5 contrôles valides en %.1f ms) : prêt à exécuter.', evalMs);
+        if any(warnFlags)
+            summaryFr = sprintf('AUTORISÉ AVEC AVERTISSEMENT (%d/5 valides en %.1f ms) : prêt à exécuter.', ...
+                sum(passedFlags), evalMs);
+        else
+            summaryFr = sprintf('AUTORISÉ (5/5 contrôles valides en %.1f ms) : prêt à exécuter.', evalMs);
+        end
     else
         firstFail = find(~passedFlags, 1, 'first');
         summaryFr = sprintf('EXÉCUTION VERROUILLÉE (%d/5 valides) : %s', sum(passedFlags), checks(firstFail).DetailFr);
     end
     verdict = struct( ...
         'IsAllowed', allGreen, ...
+        'HasWarnings', any(warnFlags), ...
         'PassedCount', sum(passedFlags), ...
         'TotalCount', numel(checks), ...
         'EvalTimeMs', evalMs, ...

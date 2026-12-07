@@ -89,7 +89,15 @@ classdef TestTrajectoryPlanner < matlab.unittest.TestCase
             tc.verifyTrue(repSend.Sent);
             tc.verifyTrue(app.Renderer.ShowCmdGhost);
 
-            pause(2.3);
+            tExec = tic;
+            while toc(tExec) < 4.0
+                pause(0.08);
+                drawnow limitrate;
+                qNow = app.Buffer.latestSnapshot().QReal;
+                if max(abs(qNow - qTarget)) < 0.08
+                    break;
+                end
+            end
             qAfter = app.Buffer.latestSnapshot().QReal;
             tc.verifyLessThan(max(abs(qAfter - qTarget)), 0.10, ...
                 'Le robot MOCK doit avoir suivi la trajectoire envoyée par TrajectoryPlanner.');

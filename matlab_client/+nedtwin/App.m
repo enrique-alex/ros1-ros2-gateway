@@ -44,6 +44,7 @@ classdef App < handle
         TabJoints
         TabPlanner
         TabDiag
+        TabSecurity
 
         % Synoptique vivant de la passerelle (4 étages toujours visibles en haut à droite)
         GwStagePanels               % 4x1 uigridlayout colorés (vert/orange/rouge)
@@ -51,6 +52,21 @@ classdef App < handle
         GwStageDetailLabels         % 4x1 uilabel
         GwRttSummaryLabel           % uilabel RTT + pertes + Domain ID
         LearningToggleBtn
+
+        % Widgets Onglet 4 : Paramètres de sécurité (SafetyGate) & Mode apprentissage
+        SafeMaxVelSpinner
+        SafeMarginSpinner
+        SafeTableMmSpinner
+        SafeManipSpinner
+        SafeSelfColCheck
+        SafeTableCheck
+        SafeSingModeDropdown
+        LearnModeTabBtn
+        LearnListBox
+        LearnSegDurSpinner
+        LearnSummaryLabel
+        IsLearningMode logical = false
+        LearnedWaypoints double = zeros(6, 0)
 
         % Onglet 3 : Diagnostic Consigne / Réel & Histogramme de latence
         DiagRowLabels               % 7x1 uilabel (J1..J6 + TCP)
@@ -99,6 +115,7 @@ classdef App < handle
         IsReconfiguring logical = false
         IsUpdatingControls logical = false
         IsEvaluatingSafety logical = false
+        IsInRenderTick logical = false
         TargetGoalRad double = []
         PlannerControlsDirty logical = false
         LastReplayWallMono uint64
@@ -139,9 +156,13 @@ classdef App < handle
             obj.Buffer = nedtwin.StateBuffer(obj.ModelSpec, 18000);
             obj.Health = nedtwin.GatewayHealth(initMode);
             obj.SafetyGate = nedtwin.SafetyGate(obj.ModelSpec);
+            % En espace articulaire (JointTrajectory), la singularité de poignet (J5 = 0 deg, ex. Zéro/Repos)
+            % n'entraîne pas d'explosion de vitesse : avertissement actif par défaut, blocage strict activable en Onglet 4.
+            obj.SafetyGate.BlockOnSingularity = false;
             obj.SafetyGate.InterPoseYieldFcn = @() obj.pumpCooperativeFrame();
             obj.Planner = nedtwin.TrajectoryPlanner(obj.ModelSpec, obj.SafetyGate);
             obj.Recorder = nedtwin.Recorder();
+            obj.LearnedWaypoints = zeros(obj.ModelSpec.NumJoints, 0);
 
             replayFile = char(string(p.Results.ReplayFile));
             if ~isempty(replayFile) && isfile(replayFile)
@@ -152,8 +173,10 @@ classdef App < handle
             obj.Renderer = nedtwin.SceneRenderer(obj.SceneAxes, obj.ModelSpec);
             obj.configureJointWidgets();
             obj.configurePlannerBoundsAndPose(obj.ModelSpec.NamedPoses.Observation);
-            obj.Renderer.prewarmGhostBuffers();
-            drawnow;
+            if isVis
+                obj.Renderer.prewarmGhostBuffers();
+                drawnow limitrate;
+            end
 
             obj.switchMode(initMode);
 
@@ -216,6 +239,8 @@ classdef App < handle
             obj.Mode = modeClean;
             obj.Buffer.reset();
             obj.Health.reset(modeClean);
+            obj.IsLearningMode = false;
+            obj.syncLearningModeButtons();
             obj.IsPreviewAnimating = false;
             obj.Renderer.setPreviewGhostPose([], false);
             obj.Renderer.setCommandGhostPose([], false);
@@ -362,6 +387,9 @@ classdef App < handle
             end
 
             isDry = logical(obj.DryRunCheck.Value);
+            if obj.IsLearningMode && ~isDry
+                obj.onLearningModeToggled(false);
+            end
             connArg = [];
             if obj.HasConn
                 connArg = obj.Conn;
@@ -441,24 +469,28 @@ classdef App < handle
         end
 
         function selectTab(obj, tabIndex)
-        %SELECTTAB Sélectionne l'onglet d'ingénierie actif (1 = Supervision, 2 = Consigne, 3 = Diagnostic).
+        %SELECTTAB Sélectionne l'onglet d'ingénierie actif (1 = Axes, 2 = Commande, 3 = Diagnostic, 4 = Sécurité & Apprentissage).
             if isempty(obj.RightTabs) || ~isgraphics(obj.RightTabs)
                 return;
             end
             switch tabIndex
-                case {1, 'joints', 'supervision'}
+                case {1, 'joints', 'supervision', 'axes'}
                     obj.RightTabs.SelectedTab = obj.TabJoints;
                     snap = obj.Buffer.latestSnapshot();
                     if snap.HasData
                         obj.updateGaugesAndCurves(snap.QReal);
                     end
-                case {2, 'planner', 'consigne'}
+                case {2, 'planner', 'consigne', 'commande'}
                     obj.RightTabs.SelectedTab = obj.TabPlanner;
                     obj.flushPendingPlannerControls();
                     obj.refreshSafetyEvaluation();
                 case {3, 'diag', 'diagnostic'}
                     obj.RightTabs.SelectedTab = obj.TabDiag;
                     obj.updateDiagnosticsWidgets();
+                case {4, 'security', 'securite', 'learning', 'apprentissage'}
+                    obj.RightTabs.SelectedTab = obj.TabSecurity;
+                    obj.syncSafetyWidgetsFromGate();
+                    obj.refreshLearnedListBox();
             end
             drawnow limitrate;
         end
@@ -539,6 +571,187 @@ classdef App < handle
             end
             obj.onToggleWorkspaceEnvelope(visFlag);
         end
+
+        function applySafetySettings(obj, varargin)
+        %APPLYSAFETYSETTINGS Modifie à chaud les paramètres de SafetyGate et réévalue la consigne active.
+            p = inputParser;
+            addParameter(p, 'MaxVelRadPerSec', [], @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x > 0));
+            addParameter(p, 'SafetyMarginDeg', [], @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x >= 0));
+            addParameter(p, 'TableClearanceMm', [], @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x >= 0));
+            addParameter(p, 'ManipulabilityMin', [], @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x >= 0));
+            addParameter(p, 'EnableSelfCollision', [], @(x) isempty(x) || islogical(x) || isnumeric(x));
+            addParameter(p, 'EnableTableCheck', [], @(x) isempty(x) || islogical(x) || isnumeric(x));
+            addParameter(p, 'BlockOnSingularity', [], @(x) isempty(x) || islogical(x) || isnumeric(x));
+            parse(p, varargin{:});
+
+            sg = obj.SafetyGate;
+            velCeil = max(1.0, max(obj.ModelSpec.VelocityLimitsRad));
+            if ~isempty(p.Results.MaxVelRadPerSec)
+                sg.MaxVelRadPerSec = max(0.1, min(velCeil, double(p.Results.MaxVelRadPerSec)));
+            end
+            if ~isempty(p.Results.SafetyMarginDeg)
+                sg.SafetyMarginDeg = max(0.0, min(20.0, double(p.Results.SafetyMarginDeg)));
+            end
+            if ~isempty(p.Results.TableClearanceMm)
+                sg.TableClearanceMeters = max(0.0, min(0.25, double(p.Results.TableClearanceMm) / 1000.0));
+            end
+            if ~isempty(p.Results.ManipulabilityMin)
+                sg.ManipulabilityMin = max(0.0, min(0.01, double(p.Results.ManipulabilityMin)));
+            end
+            if ~isempty(p.Results.EnableSelfCollision)
+                sg.EnableSelfCollisionCheck = logical(p.Results.EnableSelfCollision);
+            end
+            if ~isempty(p.Results.EnableTableCheck)
+                sg.EnableTableCheck = logical(p.Results.EnableTableCheck);
+            end
+            if ~isempty(p.Results.BlockOnSingularity)
+                sg.BlockOnSingularity = logical(p.Results.BlockOnSingularity);
+            end
+
+            obj.syncSafetyWidgetsFromGate();
+            obj.refreshSafetyEvaluation();
+            obj.setFooterStatus(sprintf( ...
+                'Sécurité mise à jour : vmax=%.2f rad/s, marge=%.1f°, table=%.0f mm, singularité=%s.', ...
+                sg.MaxVelRadPerSec, sg.SafetyMarginDeg, sg.TableClearanceMeters * 1000.0, ...
+                singularityModeText(sg.BlockOnSingularity)), [0.68 0.88 0.98]);
+        end
+
+        function resetSafetyDefaults(obj)
+        %RESETSAFETYDEFAULTS Restaure les paramètres de sécurité par défaut du modèle actif.
+            obj.SafetyGate.resetDefaults(false);
+            obj.syncSafetyWidgetsFromGate();
+            obj.refreshSafetyEvaluation();
+            obj.setFooterStatus('Paramètres de sécurité réinitialisés aux valeurs prudentes par défaut.', [0.55 0.92 0.72]);
+        end
+
+        function [ok, msg] = setLearningMode(obj, enableFlag)
+        %SETLEARNINGMODE Active ou désactive le mode apprentissage (/gateway/ned/learning_mode).
+            [ok, msg] = obj.onLearningModeToggled(logical(enableFlag));
+        end
+
+        function count = captureLearnedWaypoint(obj, sourceMode)
+        %CAPTURELEARNEDWAYPOINT Ajoute la pose réelle (ou la cible curseurs) à la séquence d'apprentissage.
+            if nargin < 2 || isempty(sourceMode)
+                sourceMode = 'real';
+            end
+            srcLower = lower(char(strtrim(string(sourceMode))));
+            if strcmp(srcLower, 'target')
+                qPt = obj.readTargetControlsRad();
+            else
+                snap = obj.Buffer.latestSnapshot();
+                if snap.HasData
+                    qPt = snap.QReal;
+                else
+                    qPt = obj.readTargetControlsRad();
+                end
+            end
+            qPt = double(qPt(:));
+            N = obj.ModelSpec.NumJoints;
+            if numel(qPt) ~= N || any(~isfinite(qPt))
+                error('nedtwin:App:InvalidWaypoint', 'Pose articulaire invalide pour la capture (%d axes attendus).', N);
+            end
+            if isempty(obj.LearnedWaypoints) || size(obj.LearnedWaypoints, 1) ~= N
+                obj.LearnedWaypoints = qPt;
+            else
+                obj.LearnedWaypoints(:, end + 1) = qPt;
+            end
+            count = size(obj.LearnedWaypoints, 2);
+            obj.refreshLearnedListBox();
+            obj.setFooterStatus(sprintf('Point d''apprentissage #%d enregistré (%s).', count, srcLower), [0.55 0.92 0.72]);
+        end
+
+        function count = deleteLearnedWaypoint(obj, idx)
+        %DELETELEARNEDWAYPOINT Supprime le point sélectionné dans la séquence d'apprentissage.
+            K = size(obj.LearnedWaypoints, 2);
+            if K == 0
+                count = 0;
+                return;
+            end
+            if nargin < 2 || isempty(idx)
+                idx = K;
+            end
+            idx = round(double(idx));
+            if idx >= 1 && idx <= K
+                obj.LearnedWaypoints(:, idx) = [];
+            end
+            count = size(obj.LearnedWaypoints, 2);
+            obj.refreshLearnedListBox();
+        end
+
+        function clearLearnedWaypoints(obj)
+        %CLEARLEARNEDWAYPOINTS Vide la séquence d'apprentissage.
+            obj.LearnedWaypoints = zeros(obj.ModelSpec.NumJoints, 0);
+            obj.refreshLearnedListBox();
+            obj.setFooterStatus('Séquence d''apprentissage vidée.', [0.78 0.86 0.95]);
+        end
+
+        function plan = planLearnedSequence(obj, segDurationSec, profileType)
+        %PLANLEARNEDSEQUENCE Planifie et valide par SafetyGate la séquence de points appris.
+            if isempty(obj.LearnedWaypoints)
+                error('nedtwin:App:EmptySequence', 'Aucun point enregistré dans la séquence d''apprentissage.');
+            end
+            if nargin < 2 || isempty(segDurationSec)
+                if ~isempty(obj.LearnSegDurSpinner) && isgraphics(obj.LearnSegDurSpinner)
+                    segDurationSec = double(obj.LearnSegDurSpinner.Value);
+                else
+                    segDurationSec = 2.0;
+                end
+            end
+            if nargin < 3 || isempty(profileType)
+                profileType = char(obj.ProfileDropdown.Value);
+            end
+            snap = obj.Buffer.latestSnapshot();
+            if snap.HasData
+                qStart = snap.QReal;
+            else
+                qStart = obj.ModelSpec.HomeConfig;
+            end
+            plan = obj.Planner.planMultiWaypointTrajectory(qStart, obj.LearnedWaypoints, segDurationSec, profileType, 18);
+            if ~isempty(plan.Q)
+                obj.Renderer.setPreviewGhostPose(plan.QGoal, true);
+                obj.Renderer.updateTcpTraces([], plan.TcpPath);
+            end
+            obj.updateSafetyLabelsFromVerdict(plan.Verdict, true);
+        end
+
+        function report = executeLearnedSequence(obj, segDurationSec, profileType)
+        %EXECUTELEARNEDSEQUENCE Valide puis envoie la séquence multi-points apprise au robot.
+            if nargin < 2, segDurationSec = []; end
+            if nargin < 3, profileType = ''; end
+            plan = obj.planLearnedSequence(segDurationSec, profileType);
+            if ~plan.Verdict.IsAllowed
+                error('nedtwin:App:SafetyGateLocked', ...
+                    'Séquence bloquée par SafetyGate : %s', plan.Verdict.SummaryFr);
+            end
+            if strcmp(obj.Mode, 'replay') && ~obj.DryRunCheck.Value
+                error('nedtwin:App:ReplayReadOnly', ...
+                    'Envoi réel interdit en mode REPLAY (activer Test à blanc ou passer en MOCK/LIVE).');
+            end
+            if obj.IsLearningMode && ~obj.DryRunCheck.Value
+                obj.onLearningModeToggled(false);
+            end
+            isDry = logical(obj.DryRunCheck.Value);
+            connArg = [];
+            if obj.HasConn
+                connArg = obj.Conn;
+            end
+            report = obj.Planner.executePlan(plan, connArg, obj.Buffer, isDry);
+            if ~isDry
+                obj.IsPreviewAnimating = false;
+                obj.Renderer.setPreviewGhostPose([], false);
+                obj.Renderer.setCommandGhostPose(plan.QGoal, true);
+                obj.Renderer.updateTcpTraces([], plan.TcpPath);
+                obj.setFooterStatus(sprintf('Séquence apprise envoyée (%d pts, %.2f s).', ...
+                    size(obj.LearnedWaypoints, 2), report.DurationSec), [0.45 0.88 0.98]);
+            else
+                obj.setFooterStatus(sprintf('Test à blanc séquence réussi (%d pts, SafetyGate OK).', ...
+                    size(obj.LearnedWaypoints, 2)), [0.65 0.92 0.72]);
+            end
+        end
+
+        function count = getLearnedWaypointCount(obj)
+            count = size(obj.LearnedWaypoints, 2);
+        end
     end
 
     methods (Access = private)
@@ -603,6 +816,10 @@ classdef App < handle
             obj.IsEvaluatingSafety = false;
         end
 
+        function clearInRenderTick(obj)
+            obj.IsInRenderTick = false;
+        end
+
         function onRenderTimerTickSafe(obj, nominalPeriodMs)
             try
                 obj.onRenderTimerTick(nominalPeriodMs);
@@ -612,9 +829,12 @@ classdef App < handle
         end
 
         function onRenderTimerTick(obj, nominalPeriodMs)
-            if obj.IsClosed || obj.IsReconfiguring || isempty(obj.Figure) || ~isgraphics(obj.Figure)
+            if obj.IsClosed || obj.IsReconfiguring || obj.IsInRenderTick ...
+                    || isempty(obj.Figure) || ~isgraphics(obj.Figure)
                 return;
             end
+            obj.IsInRenderTick = true;
+            tickGuard = onCleanup(@() obj.clearInRenderTick());
             % Coalescence anti-avalanche : absorbe les micro-collisions de callbacks (< 5 ms) sans jeter l'image,
             % tout en ignorant instantanément (< 5 ms fin-début) tout tick accumulé en rafale.
             if obj.HasLastFrameEnd && (toc(obj.LastFrameEndMono) * 1000.0) < 5.0
@@ -893,6 +1113,9 @@ classdef App < handle
             obj.buildTabJoints();
             obj.buildTabPlanner();
             obj.buildTabDiagnostics();
+            obj.buildTabSecurityAndLearning();
+            obj.syncSafetyWidgetsFromGate();
+            obj.refreshLearnedListBox();
 
             % Barre d'état inférieure
             obj.StatusFooterLabel = uilabel(obj.MainGrid, ...
@@ -965,7 +1188,7 @@ classdef App < handle
             % Barre d'actions Couche 2 Niryo Ned (std_srvs/Trigger et SetBool, zéro ros2genmsg)
             c2Bar = uigridlayout(gwBox, [1, 4]);
             c2Bar.Layout.Row = 3;
-            c2Bar.ColumnWidth = {'1x', 106, 134, 102};
+            c2Bar.ColumnWidth = {'1x', 100, 152, 98};
             c2Bar.Padding = [0 0 0 0];
             c2Bar.ColumnSpacing = 5;
             c2Bar.BackgroundColor = [0.098, 0.118, 0.152];
@@ -977,9 +1200,10 @@ classdef App < handle
                 'BackgroundColor', [0.165 0.205 0.265], 'FontColor', 'w', ...
                 'ButtonPushedFcn', @(~, ~) obj.onCalibrateClicked());
             obj.LearningToggleBtn = uibutton(c2Bar, 'state', ...
-                'Text', 'Couple libre : OFF', 'Value', false, ...
-                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
+                'Text', 'Apprentissage : OFF', 'Value', false, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
                 'BackgroundColor', [0.165 0.205 0.265], 'FontColor', 'w', ...
+                'Tooltip', 'Active le mode apprentissage (/gateway/ned/learning_mode : couple libre réel ou manipulation directe en MOCK)', ...
                 'ValueChangedFcn', @(src, ~) obj.onLearningModeToggled(src.Value));
             uibutton(c2Bar, 'Text', 'Effacer traces', ...
                 'FontName', 'Segoe UI', 'FontSize', 9.5, ...
@@ -988,7 +1212,7 @@ classdef App < handle
         end
 
         function buildTabDiagnostics(obj)
-            obj.TabDiag = uitab(obj.RightTabs, 'Title', '3. Diagnostic et réseau', ...
+            obj.TabDiag = uitab(obj.RightTabs, 'Title', '3. Diagnostic', ...
                 'BackgroundColor', [0.088, 0.106, 0.138]);
 
             dGrid = uigridlayout(obj.TabDiag, [3, 1]);
@@ -1075,7 +1299,7 @@ classdef App < handle
         end
 
         function buildTabJoints(obj)
-            obj.TabJoints = uitab(obj.RightTabs, 'Title', '1. Supervision articulaire', ...
+            obj.TabJoints = uitab(obj.RightTabs, 'Title', '1. Axes', ...
                 'BackgroundColor', [0.088, 0.106, 0.138]);
 
             jGrid = uigridlayout(obj.TabJoints, [2, 1]);
@@ -1117,7 +1341,7 @@ classdef App < handle
         end
 
         function buildTabPlanner(obj)
-            obj.TabPlanner = uitab(obj.RightTabs, 'Title', '2. Consigne et sécurité', ...
+            obj.TabPlanner = uitab(obj.RightTabs, 'Title', '2. Commande', ...
                 'BackgroundColor', [0.088, 0.106, 0.138]);
 
             pGrid = uigridlayout(obj.TabPlanner, [5, 1]);
@@ -1252,18 +1476,31 @@ classdef App < handle
                 'Enable', 'off', ...
                 'ButtonPushedFcn', @(~, ~) obj.onSendButtonClicked());
 
-            % Panneau Porte de Sécurité SafetyGate (5 contrôles explicites)
+            % Panneau Porte de Sécurité SafetyGate (5 contrôles explicites + raccourci Réglages)
             safePanel = uigridlayout(pGrid, [6, 1]);
             safePanel.Layout.Row = 5;
-            safePanel.RowHeight = {19, '1x', '1x', '1x', '1x', '1x'};
+            safePanel.RowHeight = {22, '1x', '1x', '1x', '1x', '1x'};
             safePanel.Padding = [6 3 6 3];
             safePanel.RowSpacing = 1;
             safePanel.BackgroundColor = [0.098, 0.118, 0.152];
 
-            obj.SafetySummaryLabel = uilabel(safePanel, ...
+            safeHdrRow = uigridlayout(safePanel, [1, 2]);
+            safeHdrRow.Layout.Row = 1;
+            safeHdrRow.ColumnWidth = {'1x', 112};
+            safeHdrRow.Padding = [0 0 0 0];
+            safeHdrRow.ColumnSpacing = 6;
+            safeHdrRow.BackgroundColor = [0.098, 0.118, 0.152];
+
+            obj.SafetySummaryLabel = uilabel(safeHdrRow, ...
                 'Text', 'PORTE DE SÉCURITÉ (SafetyGate) : évaluation en attente', ...
-                'FontName', 'Segoe UI', 'FontWeight', 'bold', 'FontSize', 10, ...
+                'FontName', 'Segoe UI', 'FontWeight', 'bold', 'FontSize', 9.5, ...
                 'FontColor', [0.95 0.97 1.00]);
+
+            uibutton(safeHdrRow, 'Text', 'Réglages sécurité', ...
+                'FontName', 'Segoe UI', 'FontSize', 9, 'FontWeight', 'bold', ...
+                'BackgroundColor', [0.165 0.225 0.305], 'FontColor', [0.90 0.95 1.00], ...
+                'Tooltip', 'Ouvre l''onglet 4 pour ajuster les seuils de sécurité et le mode apprentissage', ...
+                'ButtonPushedFcn', @(~, ~) obj.selectTab(4));
 
             obj.SafetyCheckLabels = gobjects(5, 1);
             for c = 1:5
@@ -1271,6 +1508,181 @@ classdef App < handle
                     'Text', sprintf('  [ATTENTE] Contrôle %d', c), ...
                     'FontName', 'Consolas', 'FontSize', 9.2, 'FontColor', [0.82 0.88 0.95]);
             end
+        end
+
+        function buildTabSecurityAndLearning(obj)
+            obj.TabSecurity = uitab(obj.RightTabs, 'Title', '4. Sécurité & Apprent.', ...
+                'BackgroundColor', [0.088, 0.106, 0.138]);
+
+            sGrid = uigridlayout(obj.TabSecurity, [2, 1]);
+            sGrid.RowHeight = {152, '1x'};
+            sGrid.Padding = [6 5 6 5];
+            sGrid.RowSpacing = 6;
+            sGrid.BackgroundColor = [0.088, 0.106, 0.138];
+
+            % Carte haute : Paramètres de sécurité (SafetyGate) modifiables en direct
+            secCard = uigridlayout(sGrid, [5, 1]);
+            secCard.Layout.Row = 1;
+            secCard.RowHeight = {18, 16, 26, 26, 26};
+            secCard.Padding = [8 5 8 5];
+            secCard.RowSpacing = 4;
+            secCard.BackgroundColor = [0.098, 0.118, 0.152];
+
+            uilabel(secCard, 'Text', 'PARAMÈTRES DE SÉCURITÉ (SafetyGate, effet immédiat)', ...
+                'FontName', 'Segoe UI', 'FontSize', 10, 'FontWeight', 'bold', ...
+                'FontColor', [0.90 0.95 1.00]);
+
+            lblRow = uigridlayout(secCard, [1, 4]);
+            lblRow.Padding = [0 0 0 0];
+            lblRow.ColumnSpacing = 6;
+            lblRow.ColumnWidth = {'1x', '1x', '1x', '1x'};
+            lblRow.BackgroundColor = [0.098, 0.118, 0.152];
+            secHeaders = {'Vitesse max (rad/s)', 'Marge butées (°)', 'Garde table Z (mm)', 'Seuil singularité mu'};
+            for i = 1:4
+                uilabel(lblRow, 'Text', secHeaders{i}, 'FontName', 'Segoe UI', 'FontSize', 9, ...
+                    'FontColor', [0.74 0.84 0.96]);
+            end
+
+            spinRow = uigridlayout(secCard, [1, 4]);
+            spinRow.Padding = [0 0 0 0];
+            spinRow.ColumnSpacing = 6;
+            spinRow.ColumnWidth = {'1x', '1x', '1x', '1x'};
+            spinRow.BackgroundColor = [0.098, 0.118, 0.152];
+
+            obj.SafeMaxVelSpinner = uispinner(spinRow, ...
+                'Limits', [0.10, 2.00], 'Step', 0.10, 'Value', 1.00, ...
+                'ValueDisplayFormat', '%.2f', 'FontName', 'Consolas', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.14 0.17 0.22], 'FontColor', 'w', ...
+                'Tooltip', 'Plafond opérateur (rad/s), borné à la limite matérielle URDF du modèle actif', ...
+                'ValueChangedFcn', @(~, ~) obj.onSafetyWidgetsEdited());
+
+            obj.SafeMarginSpinner = uispinner(spinRow, ...
+                'Limits', [0.0, 20.0], 'Step', 0.5, 'Value', 2.0, ...
+                'ValueDisplayFormat', '%.1f°', 'FontName', 'Consolas', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.14 0.17 0.22], 'FontColor', 'w', ...
+                'ValueChangedFcn', @(~, ~) obj.onSafetyWidgetsEdited());
+
+            obj.SafeTableMmSpinner = uispinner(spinRow, ...
+                'Limits', [0, 200], 'Step', 5, 'Value', 8, ...
+                'ValueDisplayFormat', '%.0f mm', 'FontName', 'Consolas', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.14 0.17 0.22], 'FontColor', 'w', ...
+                'ValueChangedFcn', @(~, ~) obj.onSafetyWidgetsEdited());
+
+            obj.SafeManipSpinner = uispinner(spinRow, ...
+                'Limits', [0.00001, 0.00500], 'Step', 0.00005, 'Value', 0.00035, ...
+                'ValueDisplayFormat', '%.5f', 'FontName', 'Consolas', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.14 0.17 0.22], 'FontColor', 'w', ...
+                'ValueChangedFcn', @(~, ~) obj.onSafetyWidgetsEdited());
+
+            chkRow = uigridlayout(secCard, [1, 3]);
+            chkRow.Padding = [0 0 0 0];
+            chkRow.ColumnSpacing = 8;
+            chkRow.ColumnWidth = {'1x', '1x', 135};
+            chkRow.BackgroundColor = [0.098, 0.118, 0.152];
+
+            obj.SafeSelfColCheck = uicheckbox(chkRow, ...
+                'Text', 'Auto-collision 3D (SRDF)', 'Value', true, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontColor', [0.88 0.93 0.98], ...
+                'ValueChangedFcn', @(~, ~) obj.onSafetyWidgetsEdited());
+
+            obj.SafeTableCheck = uicheckbox(chkRow, ...
+                'Text', 'Garde plan de table Z', 'Value', true, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontColor', [0.88 0.93 0.98], ...
+                'ValueChangedFcn', @(~, ~) obj.onSafetyWidgetsEdited());
+
+            uibutton(chkRow, 'Text', 'Défauts prudents', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.18 0.23 0.30], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.resetSafetyDefaults());
+
+            singRow = uigridlayout(secCard, [1, 2]);
+            singRow.Padding = [0 0 0 0];
+            singRow.ColumnSpacing = 8;
+            singRow.ColumnWidth = {168, '1x'};
+            singRow.BackgroundColor = [0.098, 0.118, 0.152];
+
+            uilabel(singRow, 'Text', 'Politique singularité (J5=0) :', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontColor', [0.78 0.86 0.96]);
+
+            obj.SafeSingModeDropdown = uidropdown(singRow, ...
+                'Items', {'Avertissement seul (articulaire libre)', 'Blocage strict (refus si mu < seuil)'}, ...
+                'ItemsData', {'warn', 'block'}, ...
+                'Value', 'warn', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.155 0.185 0.232], 'FontColor', 'w', ...
+                'ValueChangedFcn', @(~, ~) obj.onSafetyWidgetsEdited());
+
+            % Carte basse : Mode Apprentissage (/gateway/ned/learning_mode) et séquence de points
+            learnCard = uigridlayout(sGrid, [4, 1]);
+            learnCard.Layout.Row = 2;
+            learnCard.RowHeight = {18, 28, '1x', 28};
+            learnCard.Padding = [8 5 8 5];
+            learnCard.RowSpacing = 5;
+            learnCard.BackgroundColor = [0.098, 0.118, 0.152];
+
+            obj.LearnSummaryLabel = uilabel(learnCard, ...
+                'Text', 'MODE APPRENTISSAGE & SÉQUENCE (0 point enregistré)', ...
+                'FontName', 'Segoe UI', 'FontSize', 10, 'FontWeight', 'bold', ...
+                'FontColor', [0.90 0.95 1.00]);
+
+            learnTop = uigridlayout(learnCard, [1, 3]);
+            learnTop.Padding = [0 0 0 0];
+            learnTop.ColumnSpacing = 6;
+            learnTop.ColumnWidth = {'1.25x', '1x', '1x'};
+            learnTop.BackgroundColor = [0.098, 0.118, 0.152];
+
+            obj.LearnModeTabBtn = uibutton(learnTop, 'state', ...
+                'Text', 'Mode apprentissage : OFF', 'Value', false, ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
+                'BackgroundColor', [0.165 0.205 0.265], 'FontColor', 'w', ...
+                'Tooltip', 'LIVE : relâche les moteurs du Ned 1 pour bouger à la main | MOCK : les curseurs déplacent le bras en direct', ...
+                'ValueChangedFcn', @(src, ~) obj.onLearningModeToggled(src.Value));
+
+            uibutton(learnTop, 'Text', '+ Capturer pose réelle', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
+                'BackgroundColor', [0.16 0.32 0.44], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.captureLearnedWaypoint('real'));
+
+            uibutton(learnTop, 'Text', '+ Capturer curseurs', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.18 0.24 0.33], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.captureLearnedWaypoint('target'));
+
+            obj.LearnListBox = uilistbox(learnCard, ...
+                'Items', {'(Aucun point : activez le mode apprentissage puis capturez vos poses)'}, ...
+                'FontName', 'Consolas', 'FontSize', 9.2, ...
+                'BackgroundColor', [0.075 0.098 0.135], 'FontColor', [0.88 0.93 0.98]);
+
+            learnBot = uigridlayout(learnCard, [1, 5]);
+            learnBot.Padding = [0 0 0 0];
+            learnBot.ColumnSpacing = 5;
+            learnBot.ColumnWidth = {88, 72, 62, '1x', '1.15x'};
+            learnBot.BackgroundColor = [0.098, 0.118, 0.152];
+
+            obj.LearnSegDurSpinner = uispinner(learnBot, ...
+                'Limits', [0.5, 10.0], 'Step', 0.5, 'Value', 2.0, ...
+                'ValueDisplayFormat', '%.1f s/pt', 'FontName', 'Consolas', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.14 0.17 0.22], 'FontColor', 'w');
+
+            uibutton(learnBot, 'Text', 'Suppr. pt', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.22 0.24 0.30], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.onDeleteSelectedWaypoint());
+
+            uibutton(learnBot, 'Text', 'Vider', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, ...
+                'BackgroundColor', [0.22 0.24 0.30], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.clearLearnedWaypoints());
+
+            uibutton(learnBot, 'Text', 'Simuler séq.', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
+                'BackgroundColor', [0.56 0.34 0.10], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.onSimulateLearnedSequence());
+
+            uibutton(learnBot, 'Text', 'Exécuter séq.', ...
+                'FontName', 'Segoe UI', 'FontSize', 9.5, 'FontWeight', 'bold', ...
+                'BackgroundColor', [0.13 0.50 0.29], 'FontColor', 'w', ...
+                'ButtonPushedFcn', @(~, ~) obj.onExecuteLearnedSequence());
         end
 
         function configurePlannerBoundsAndPose(obj, initPoseRad)
@@ -1359,6 +1771,9 @@ classdef App < handle
                 obj.refreshSafetyEvaluation();
             elseif obj.RightTabs.SelectedTab == obj.TabDiag
                 obj.updateDiagnosticsWidgets();
+            elseif obj.RightTabs.SelectedTab == obj.TabSecurity
+                obj.syncSafetyWidgetsFromGate();
+                obj.refreshLearnedListBox();
             end
         end
 
@@ -1389,6 +1804,9 @@ classdef App < handle
             obj.IsUpdatingControls = false;
             qGoal = obj.readTargetControlsRad();
             obj.syncCartesianSpinnersFromJoints(qGoal);
+            if obj.IsLearningMode && strcmp(obj.Mode, 'mock') && obj.HasMock && isfield(obj.MockSim, 'setDirectPositions')
+                obj.MockSim.setDirectPositions(qGoal);
+            end
             obj.refreshSafetyEvaluation();
         end
 
@@ -1400,6 +1818,9 @@ classdef App < handle
             obj.IsUpdatingControls = false;
             qGoal = obj.readTargetControlsRad();
             obj.syncCartesianSpinnersFromJoints(qGoal);
+            if obj.IsLearningMode && strcmp(obj.Mode, 'mock') && obj.HasMock && isfield(obj.MockSim, 'setDirectPositions')
+                obj.MockSim.setDirectPositions(qGoal);
+            end
             obj.refreshSafetyEvaluation();
         end
 
@@ -1439,6 +1860,9 @@ classdef App < handle
             if isfield(poses, poseField)
                 obj.Renderer.setTargetTriadPose(eye(4), false);
                 obj.setTargetControlsRad(poses.(poseField));
+                if obj.IsLearningMode && strcmp(obj.Mode, 'mock') && obj.HasMock && isfield(obj.MockSim, 'setDirectPositions')
+                    obj.MockSim.setDirectPositions(poses.(poseField));
+                end
                 obj.refreshSafetyEvaluation();
             end
         end
@@ -1531,10 +1955,21 @@ classdef App < handle
 
             plannerTabVisible = ~isempty(obj.RightTabs) && isgraphics(obj.RightTabs) ...
                 && obj.RightTabs.SelectedTab == obj.TabPlanner;
-            if plannerTabVisible
+            obj.updateSafetyLabelsFromVerdict(verdict, plannerTabVisible);
+        end
+
+        function updateSafetyLabelsFromVerdict(obj, verdict, updateTextWidgets)
+            if nargin < 3
+                updateTextWidgets = true;
+            end
+            if updateTextWidgets
                 for c = 1:5
                     chk = verdict.Checks(c);
-                    if chk.Passed
+                    isWarn = isfield(chk, 'Warning') && logical(chk.Warning);
+                    if chk.Passed && isWarn
+                        prefix = '[AVERT.] ';
+                        col = [0.98, 0.72, 0.24];
+                    elseif chk.Passed
                         prefix = '[VALIDE] ';
                         col = [0.36, 0.90, 0.56];
                     else
@@ -1549,7 +1984,10 @@ classdef App < handle
 
                 if isgraphics(obj.SafetySummaryLabel)
                     setTextIfChanged(obj.SafetySummaryLabel, verdict.SummaryFr);
-                    if verdict.IsAllowed
+                    hasWarn = isfield(verdict, 'HasWarnings') && logical(verdict.HasWarnings);
+                    if verdict.IsAllowed && hasWarn
+                        setFgIfChanged(obj.SafetySummaryLabel, [0.98, 0.78, 0.28]);
+                    elseif verdict.IsAllowed
                         setFgIfChanged(obj.SafetySummaryLabel, [0.40, 0.92, 0.60]);
                     else
                         setFgIfChanged(obj.SafetySummaryLabel, [0.98, 0.50, 0.44]);
@@ -1557,7 +1995,7 @@ classdef App < handle
                 end
             end
 
-            % Verrouillage strict du bouton Exécuter tant que les 5 contrôles ne sont pas valides
+            % Verrouillage strict du bouton Exécuter tant que les 5 contrôles ne sont pas autorisés
             if isgraphics(obj.SendBtn)
                 if verdict.IsAllowed
                     if ~strcmp(obj.SendBtn.Enable, 'on'), obj.SendBtn.Enable = 'on'; end
@@ -1565,6 +2003,132 @@ classdef App < handle
                 else
                     if ~strcmp(obj.SendBtn.Enable, 'off'), obj.SendBtn.Enable = 'off'; end
                     setBgIfChanged(obj.SendBtn, [0.22, 0.25, 0.30]);
+                end
+            end
+        end
+
+        function syncSafetyWidgetsFromGate(obj)
+            if isempty(obj.SafeMaxVelSpinner) || ~isgraphics(obj.SafeMaxVelSpinner)
+                return;
+            end
+            obj.IsUpdatingControls = true;
+            sg = obj.SafetyGate;
+            velCeil = max(1.0, max(obj.ModelSpec.VelocityLimitsRad));
+            obj.SafeMaxVelSpinner.Limits = [0.10, velCeil];
+            obj.SafeMaxVelSpinner.Value = min(velCeil, max(0.1, sg.MaxVelRadPerSec));
+            obj.SafeMarginSpinner.Value = min(20.0, max(0.0, sg.SafetyMarginDeg));
+            obj.SafeTableMmSpinner.Value = min(200, max(0, round(sg.TableClearanceMeters * 1000.0)));
+            obj.SafeManipSpinner.Value = min(0.005, max(0.00001, sg.ManipulabilityMin));
+            obj.SafeSelfColCheck.Value = logical(sg.EnableSelfCollisionCheck);
+            obj.SafeTableCheck.Value = logical(sg.EnableTableCheck);
+            if sg.BlockOnSingularity
+                obj.SafeSingModeDropdown.Value = 'block';
+            else
+                obj.SafeSingModeDropdown.Value = 'warn';
+            end
+            obj.IsUpdatingControls = false;
+        end
+
+        function onSafetyWidgetsEdited(obj)
+            if obj.IsUpdatingControls
+                return;
+            end
+            obj.applySafetySettings( ...
+                'MaxVelRadPerSec', double(obj.SafeMaxVelSpinner.Value), ...
+                'SafetyMarginDeg', double(obj.SafeMarginSpinner.Value), ...
+                'TableClearanceMm', double(obj.SafeTableMmSpinner.Value), ...
+                'ManipulabilityMin', double(obj.SafeManipSpinner.Value), ...
+                'EnableSelfCollision', logical(obj.SafeSelfColCheck.Value), ...
+                'EnableTableCheck', logical(obj.SafeTableCheck.Value), ...
+                'BlockOnSingularity', strcmp(char(obj.SafeSingModeDropdown.Value), 'block'));
+        end
+
+        function refreshLearnedListBox(obj)
+            K = size(obj.LearnedWaypoints, 2);
+            if ~isempty(obj.LearnSummaryLabel) && isgraphics(obj.LearnSummaryLabel)
+                if K <= 1
+                    ptWord = 'point enregistré';
+                else
+                    ptWord = 'points enregistrés';
+                end
+                setTextIfChanged(obj.LearnSummaryLabel, sprintf('MODE APPRENTISSAGE & SÉQUENCE (%d %s)', K, ptWord));
+            end
+            if isempty(obj.LearnListBox) || ~isgraphics(obj.LearnListBox)
+                return;
+            end
+            if K == 0
+                obj.LearnListBox.Items = {'(Aucun point : activez le mode apprentissage puis capturez vos poses)'};
+                obj.LearnListBox.ItemsData = {0};
+                return;
+            end
+            items = cell(1, K);
+            itemsData = num2cell(1:K);
+            for i = 1:K
+                qi = obj.LearnedWaypoints(:, i);
+                [~, tcpM] = obj.ModelSpec.forwardKinematics(qi);
+                qDeg = rad2deg(qi);
+                nShow = min(6, numel(qDeg));
+                jTxt = strjoin(arrayfun(@(v) sprintf('%+.0f', v), qDeg(1:nShow), 'UniformOutput', false), ',');
+                items{i} = sprintf('Pt %d | J=[%s]° | TCP=(%.0f, %.0f, %.0f) mm', ...
+                    i, jTxt, tcpM(1)*1000, tcpM(2)*1000, tcpM(3)*1000);
+            end
+            obj.LearnListBox.Items = items;
+            obj.LearnListBox.ItemsData = itemsData;
+            obj.LearnListBox.Value = K;
+        end
+
+        function onDeleteSelectedWaypoint(obj)
+            if isempty(obj.LearnedWaypoints) || isempty(obj.LearnListBox) || ~isgraphics(obj.LearnListBox)
+                return;
+            end
+            sel = obj.LearnListBox.Value;
+            if isnumeric(sel) && isscalar(sel) && sel >= 1
+                obj.deleteLearnedWaypoint(sel);
+            end
+        end
+
+        function onSimulateLearnedSequence(obj)
+            try
+                plan = obj.planLearnedSequence();
+                obj.startPreviewAnimation();
+                if plan.Verdict.IsAllowed
+                    obj.setFooterStatus(sprintf('Simulation séquence (%d pts, %.1f s) : SafetyGate OK.', ...
+                        size(obj.LearnedWaypoints, 2), plan.DurationSec), [0.98 0.74 0.35]);
+                else
+                    obj.setFooterStatus(sprintf('Simulation séquence bloquée : %s', plan.Verdict.SummaryFr), [0.98 0.45 0.45]);
+                end
+            catch ex
+                obj.setFooterStatus(sprintf('Simulation séquence impossible : %s', ex.message), [0.98 0.45 0.45]);
+            end
+        end
+
+        function onExecuteLearnedSequence(obj)
+            try
+                obj.executeLearnedSequence();
+            catch ex
+                obj.setFooterStatus(sprintf('Exécution séquence bloquée : %s', ex.message), [0.98 0.45 0.45]);
+            end
+        end
+
+        function syncLearningModeButtons(obj)
+            if ~isempty(obj.LearningToggleBtn) && isgraphics(obj.LearningToggleBtn)
+                obj.LearningToggleBtn.Value = obj.IsLearningMode;
+                if obj.IsLearningMode
+                    obj.LearningToggleBtn.Text = 'Apprentissage : ON';
+                    obj.LearningToggleBtn.BackgroundColor = [0.62 0.38 0.10];
+                else
+                    obj.LearningToggleBtn.Text = 'Apprentissage : OFF';
+                    obj.LearningToggleBtn.BackgroundColor = [0.165 0.205 0.265];
+                end
+            end
+            if ~isempty(obj.LearnModeTabBtn) && isgraphics(obj.LearnModeTabBtn)
+                obj.LearnModeTabBtn.Value = obj.IsLearningMode;
+                if obj.IsLearningMode
+                    obj.LearnModeTabBtn.Text = 'Mode apprentissage : ON';
+                    obj.LearnModeTabBtn.BackgroundColor = [0.62 0.38 0.10];
+                else
+                    obj.LearnModeTabBtn.Text = 'Mode apprentissage : OFF';
+                    obj.LearnModeTabBtn.BackgroundColor = [0.165 0.205 0.265];
                 end
             end
         end
@@ -1704,9 +2268,10 @@ classdef App < handle
             hist = obj.Buffer.recentHistory(10.0, 140);
             if ~isempty(hist.TimeRelSec)
                 qHistDeg = rad2deg(hist.QReal(1:N, :));
+                nPts = min(numel(hist.TimeRelSec), size(qHistDeg, 2));
+                tPlot = hist.TimeRelSec(1:nPts);
                 for k = 1:N
-                    obj.JointCurveLines(k).XData = hist.TimeRelSec;
-                    obj.JointCurveLines(k).YData = qHistDeg(k, :);
+                    set(obj.JointCurveLines(k), 'XData', tPlot, 'YData', qHistDeg(k, 1:nPts));
                 end
                 obj.Renderer.updateRealTcpTrace(hist.TcpReal);
             end
@@ -1797,13 +2362,13 @@ classdef App < handle
             hist = obj.Buffer.recentHistory(10.0, 180);
             if ~isempty(hist.TimeRelSec) && any(isfinite(hist.ErrorRad(:)))
                 errDeg = rad2deg(hist.ErrorRad(1:N, :));
+                nErrPts = min(numel(hist.TimeRelSec), size(errDeg, 2));
+                tErr = hist.TimeRelSec(1:nErrPts);
                 for j = 1:N
-                    obj.ErrorCurveLines(j).XData = hist.TimeRelSec;
-                    obj.ErrorCurveLines(j).YData = errDeg(j, :);
+                    set(obj.ErrorCurveLines(j), 'XData', tErr, 'YData', errDeg(j, 1:nErrPts));
                 end
                 for j = (N + 1):6
-                    obj.ErrorCurveLines(j).XData = nan;
-                    obj.ErrorCurveLines(j).YData = nan;
+                    set(obj.ErrorCurveLines(j), 'XData', nan, 'YData', nan);
                 end
             end
 
@@ -1816,8 +2381,7 @@ classdef App < handle
                 obj.HistAxes.YLim = [0, ceil(maxC * 1.15)];
                 if isfinite(st.P95PeriodMs)
                     p95Clamped = min(49.5, st.P95PeriodMs);
-                    obj.HistP95Line.XData = [p95Clamped, p95Clamped];
-                    obj.HistP95Line.YData = [0, maxC * 1.1];
+                    set(obj.HistP95Line, 'XData', [p95Clamped, p95Clamped], 'YData', [0, maxC * 1.1]);
                 end
             end
         end
@@ -1835,25 +2399,32 @@ classdef App < handle
             end
         end
 
-        function onLearningModeToggled(obj, enableVal)
+        function [ok, msg] = onLearningModeToggled(obj, enableVal)
+            enableFlag = logical(enableVal);
             if ~obj.HasConn
-                obj.LearningToggleBtn.Value = false;
-                obj.setFooterStatus('Couple libre indisponible hors connexion ROS 2.', [0.98 0.65 0.35]);
+                obj.IsLearningMode = false;
+                obj.syncLearningModeButtons();
+                ok = false;
+                msg = 'Mode apprentissage indisponible hors connexion ROS 2 (passer en MOCK ou LIVE).';
+                obj.setFooterStatus(msg, [0.98 0.65 0.35]);
                 return;
             end
-            [ok, msg] = obj.Conn.callLearningMode(logical(enableVal), 3.0);
+            [ok, msg] = obj.Conn.callLearningMode(enableFlag, 3.0);
             if ok
-                if enableVal
-                    obj.LearningToggleBtn.Text = 'Couple libre : ON';
-                    obj.LearningToggleBtn.BackgroundColor = [0.62 0.38 0.10];
+                obj.IsLearningMode = enableFlag;
+                obj.syncLearningModeButtons();
+                if enableFlag
+                    if strcmp(obj.Mode, 'mock')
+                        obj.setFooterStatus('[APPRENTISSAGE ON] Déplacez les curseurs (Onglet 2) pour poser le bras en direct, puis capturez vos points (Onglet 4).', [0.98 0.78 0.30]);
+                    else
+                        obj.setFooterStatus('[APPRENTISSAGE ON] Moteurs relâchés : guidez le bras à la main puis capturez vos points dans l''Onglet 4.', [0.98 0.78 0.30]);
+                    end
                 else
-                    obj.LearningToggleBtn.Text = 'Couple libre : OFF';
-                    obj.LearningToggleBtn.BackgroundColor = [0.165 0.205 0.265];
+                    obj.setFooterStatus(['[APPRENTISSAGE OFF] ' msg], [0.68 0.88 0.98]);
                 end
-                obj.setFooterStatus(['[COUPLE LIBRE] ' msg], [0.68 0.88 0.98]);
             else
-                obj.LearningToggleBtn.Value = ~logical(enableVal);
-                obj.setFooterStatus(['[COUPLE LIBRE ERREUR] ' msg], [0.98 0.52 0.45]);
+                obj.syncLearningModeButtons();
+                obj.setFooterStatus(['[APPRENTISSAGE ERREUR] ' msg], [0.98 0.52 0.45]);
             end
         end
 
@@ -1970,12 +2541,16 @@ classdef App < handle
             obj.ModelSpec = spec;
             obj.Buffer.setModelSpec(spec);
             obj.Planner.setModelSpec(spec);
+            obj.SafetyGate.BlockOnSingularity = false;
+            obj.LearnedWaypoints = zeros(spec.NumJoints, 0);
             obj.Renderer.setModel(spec);
             if ~isempty(obj.WorkspaceCheck) && isgraphics(obj.WorkspaceCheck) && obj.WorkspaceCheck.Value
                 obj.Renderer.setShowWorkspaceEnvelope(true);
             end
             obj.configureJointWidgets();
             obj.configurePlannerBoundsAndPose(spec.NamedPoses.Observation);
+            obj.syncSafetyWidgetsFromGate();
+            obj.refreshLearnedListBox();
             obj.syncDropdownValue(obj.ModelDropdown, spec.ModelKey);
             obj.LastRenderedSeq = uint64(0);
             for r = 1:6
@@ -2080,5 +2655,13 @@ end
 function setFgIfChanged(h, newCol)
     if max(abs(double(h.FontColor) - double(newCol))) > 1e-3
         h.FontColor = newCol;
+    end
+end
+
+function s = singularityModeText(blockFlag)
+    if blockFlag
+        s = 'blocage strict';
+    else
+        s = 'avertissement';
     end
 end

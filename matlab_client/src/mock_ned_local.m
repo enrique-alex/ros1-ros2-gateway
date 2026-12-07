@@ -189,6 +189,7 @@ function sim = mock_ned_local(varargin)
     sim.subGen = subGen;
     sim.timer = pubTimer;
     sim.getPositions = @getPositions;
+    sim.setDirectPositions = @setDirectPositions;
     sim.setIdleWave = @setIdleWave;
     sim.setTelemetryPaused = @setTelemetryPaused;
     sim.setWatchdogOverride = @setWatchdogOverride;
@@ -197,6 +198,18 @@ function sim = mock_ned_local(varargin)
 
     function q = getPositions()
         q = state.q;
+    end
+
+    function setDirectPositions(qVec)
+        qCol = double(qVec(:));
+        if numel(qCol) == nJoints && all(isfinite(qCol))
+            state.hasTarget = false;
+            state.isMultiPoint = false;
+            state.idleWave = false;
+            state.q = qCol;
+            state.qRef = qCol;
+            state.dq = zeros(nJoints, 1);
+        end
     end
 
     function setIdleWave(flag)
