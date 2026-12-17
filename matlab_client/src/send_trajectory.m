@@ -166,6 +166,8 @@ function report = send_trajectory(targetPositionsRad, varargin)
     if isempty(protoTrajMsg) || isempty(protoPtMsg)
         protoTrajMsg = ros2message('trajectory_msgs/JointTrajectory');
         protoPtMsg = ros2message('trajectory_msgs/JointTrajectoryPoint');
+        protoPtMsg.accelerations = double.empty(0, 1);
+        protoPtMsg.effort = double.empty(0, 1);
     end
     trajMsg = protoTrajMsg;
     trajMsg.joint_names = jointNames;

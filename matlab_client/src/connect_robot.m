@@ -23,6 +23,7 @@ function conn = connect_robot(varargin)
     addParameter(p, 'HeartbeatHz', 2.0, @(x) isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x > 0 && x <= 20);
     addParameter(p, 'WaitForFirstMessage', true, @(x) islogical(x) || isnumeric(x));
     addParameter(p, 'EnableServices', true, @(x) islogical(x) || isnumeric(x));
+    addParameter(p, 'EnableNedStatus', true, @(x) islogical(x) || isnumeric(x));
     addParameter(p, 'JointCallback', [], @(x) isempty(x) || isa(x, 'function_handle'));
     addParameter(p, 'WatchdogCallback', [], @(x) isempty(x) || isa(x, 'function_handle'));
     addParameter(p, 'GatewayHeartbeatCallback', [], @(x) isempty(x) || isa(x, 'function_handle'));
@@ -38,6 +39,7 @@ function conn = connect_robot(varargin)
     hbHz = double(p.Results.HeartbeatHz);
     waitFirst = logical(p.Results.WaitForFirstMessage);
     enableServices = logical(p.Results.EnableServices);
+    enableNedStatus = logical(p.Results.EnableNedStatus);
     jointCb = p.Results.JointCallback;
     watchdogCb = p.Results.WatchdogCallback;
     gwHbCb = p.Results.GatewayHeartbeatCallback;
@@ -100,12 +102,14 @@ function conn = connect_robot(varargin)
                 'Reliability', 'besteffort', 'Durability', 'volatile', 'History', 'keeplast', 'Depth', 5);
         end
 
-        if isempty(nedStatusCb)
-            nedStatusSub = ros2subscriber(node, '/gateway/ned/status_json', 'std_msgs/String', ...
-                'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 5);
-        else
-            nedStatusSub = ros2subscriber(node, '/gateway/ned/status_json', 'std_msgs/String', nedStatusCb, ...
-                'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 5);
+        if enableNedStatus
+            if isempty(nedStatusCb)
+                nedStatusSub = ros2subscriber(node, '/gateway/ned/status_json', 'std_msgs/String', ...
+                    'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 5);
+            else
+                nedStatusSub = ros2subscriber(node, '/gateway/ned/status_json', 'std_msgs/String', nedStatusCb, ...
+                    'Reliability', 'reliable', 'Durability', 'transientlocal', 'History', 'keeplast', 'Depth', 5);
+            end
         end
 
         % Publisher commande trajectoire (Reliable)
