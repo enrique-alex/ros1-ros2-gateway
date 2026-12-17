@@ -504,13 +504,7 @@ classdef App < handle
             if obj.IsClosed || isempty(obj.Figure) || ~isgraphics(obj.Figure)
                 error('nedtwin:App:ClosedFigure', 'La fenêtre NedTwin est fermée.');
             end
-            wasRunningTimer = false;
-            if strcmp(obj.Mode, 'replay') && ~isempty(obj.RenderTimer) && isvalid(obj.RenderTimer) ...
-                    && strcmp(obj.RenderTimer.Running, 'on')
-                stop(obj.RenderTimer);
-                wasRunningTimer = true;
-            end
-            timerGuard = onCleanup(@() obj.resumeTimerIfNeeded(wasRunningTimer));
+            timerGuard = obj.pauseRenderTimer(); %#ok<NASGU>
             prevTbVis = '';
             if ~isempty(obj.SceneAxes) && isgraphics(obj.SceneAxes) && ~isempty(obj.SceneAxes.Toolbar)
                 prevTbVis = char(obj.SceneAxes.Toolbar.Visible);
@@ -518,6 +512,32 @@ classdef App < handle
             end
             tbGuard = onCleanup(@() obj.restoreSceneToolbar(prevTbVis));
             videoInfo = obj.Recorder.exportVideo(outFilePath, 'App', obj, varargin{:});
+        end
+
+        function vInfo = exportBufferedSceneVideo(obj, outPath, varargin)
+        %EXPORTBUFFEREDSCENEVIDEO Exporte rapidement la scène 3D (sans figer l'IHM CEF) depuis le buffer ou Replay.
+            p = inputParser;
+            addParameter(p, 'DurationSec', [], @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x > 0));
+            addParameter(p, 'Fps', 10, @(x) isnumeric(x) && isscalar(x) && x >= 2 && x <= 30);
+            parse(p, varargin{:});
+
+            if strcmp(obj.Mode, 'replay')
+                srcRec = obj.Recorder;
+                if ~srcRec.HasSession
+                    error('nedtwin:Recorder:EmptySession', ...
+                        'Aucune session chargée pour l''export vidéo.');
+                end
+            else
+                srcRec = nedtwin.Recorder();
+                srcRec.loadFromStateBuffer(obj.Buffer);
+            end
+            timerGuard = obj.pauseRenderTimer(); %#ok<NASGU>
+            exportDur = p.Results.DurationSec;
+            if isempty(exportDur)
+                exportDur = min(4.0, max(0.5, srcRec.DurationSec));
+            end
+            vInfo = srcRec.exportVideo(outPath, 'ModelSpec', obj.ModelSpec, ...
+                'DurationSec', exportDur, 'Fps', round(double(p.Results.Fps)));
         end
 
         function renderDeterministicReplayFrame(obj, tSec)
@@ -2475,6 +2495,16 @@ classdef App < handle
         end
 
         function onExportVideoDialog(obj)
+            if strcmp(obj.Mode, 'replay')
+                if ~obj.Recorder.HasSession
+                    obj.setFooterStatus('Export vidéo impossible : aucune session chargée en mode REPLAY.', [0.98 0.72 0.34]);
+                    return;
+                end
+            elseif isempty(obj.Buffer) || obj.Buffer.Count < 2
+                obj.setFooterStatus('Export vidéo impossible : attendez au moins 2 échantillons dans le buffer.', [0.98 0.72 0.34]);
+                return;
+            end
+
             matlabClientDir = fileparts(fileparts(mfilename('fullpath')));
             recDir = fullfile(matlabClientDir, 'recordings');
             if ~isfolder(recDir), mkdir(recDir); end
@@ -2487,14 +2517,23 @@ classdef App < handle
             end
             outPath = fullfile(fDir, fName);
             try
-                obj.setFooterStatus('Export vidéo en cours...', [0.74 0.86 0.98]);
+                obj.setFooterStatus('Export vidéo hors écran en cours (scène 3D)...', [0.74 0.86 0.98]);
                 drawnow;
-                vInfo = obj.exportVideo(outPath);
+                vInfo = obj.exportBufferedSceneVideo(outPath);
                 obj.setFooterStatus(sprintf('Vidéo exportée (%d images, %.1f Ko) : %s', ...
                     vInfo.FrameCount, vInfo.FileSizeBytes / 1024.0, vInfo.OutputPath), [0.55 0.92 0.70]);
             catch ex
                 obj.setFooterStatus(sprintf('Échec export vidéo : %s', ex.message), [0.98 0.50 0.45]);
             end
+        end
+
+        function timerGuard = pauseRenderTimer(obj)
+            wasRunning = ~isempty(obj.RenderTimer) && isvalid(obj.RenderTimer) ...
+                && strcmp(obj.RenderTimer.Running, 'on');
+            if wasRunning
+                stop(obj.RenderTimer);
+            end
+            timerGuard = onCleanup(@() obj.resumeTimerIfNeeded(wasRunning));
         end
 
         function resumeTimerIfNeeded(obj, shouldResume)

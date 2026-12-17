@@ -73,19 +73,8 @@ classdef Recorder < handle
             obj.LoadedFilePath = '<session_demo_integree>';
         end
 
-        function files = saveFromBuffer(obj, stateBuffer, outputDir, labelStr)
-        %SAVEFROMBUFFER Exporte simultanément .mat et .csv horodatés sur le PC Windows.
-            if nargin < 3 || isempty(outputDir)
-                matlabClientDir = fileparts(fileparts(mfilename('fullpath')));
-                outputDir = fullfile(matlabClientDir, 'recordings');
-            end
-            if nargin < 4 || isempty(labelStr)
-                labelStr = 'nedtwin';
-            end
-            if ~isfolder(outputDir)
-                mkdir(outputDir);
-            end
-
+        function [session, sampleCount] = loadFromStateBuffer(obj, stateBuffer)
+        %LOADFROMSTATEBUFFER Snapshotte le buffer temps réel en session mémoire sans écriture disque.
             raw = stateBuffer.exportRecordingStruct();
             if raw.SampleCount < 2
                 error('nedtwin:Recorder:EmptyBuffer', ...
@@ -100,16 +89,40 @@ classdef Recorder < handle
                 jNames = stateBuffer.ModelSpec.RosJointNames;
             end
 
+            tVec = double(raw.TimeSec(:));
             session = struct( ...
                 'ModelKey', modelKey, ...
                 'JointNames', {jNames}, ...
                 'CreatedIso', char(datetime('now', 'Format', 'yyyy-MM-dd''T''HH:mm:ss')), ...
-                'TimeSec', raw.TimeSec(:), ...
+                'TimeSec', tVec, ...
                 'QReal', raw.QReal, ...
                 'DqReal', raw.DqReal, ...
                 'QDes', raw.QDes, ...
                 'TcpReal', raw.TcpReal, ...
                 'TcpDes', raw.TcpDes);
+
+            obj.Session = session;
+            obj.HasSession = true;
+            obj.DurationSec = max(tVec(end) - tVec(1), eps);
+            obj.CursorSec = 0.0;
+            obj.LoadedFilePath = '<buffer_memoire>';
+            sampleCount = raw.SampleCount;
+        end
+
+        function files = saveFromBuffer(obj, stateBuffer, outputDir, labelStr)
+        %SAVEFROMBUFFER Exporte simultanément .mat et .csv horodatés sur le PC Windows.
+            if nargin < 3 || isempty(outputDir)
+                matlabClientDir = fileparts(fileparts(mfilename('fullpath')));
+                outputDir = fullfile(matlabClientDir, 'recordings');
+            end
+            if nargin < 4 || isempty(labelStr)
+                labelStr = 'nedtwin';
+            end
+            if ~isfolder(outputDir)
+                mkdir(outputDir);
+            end
+
+            [session, sampleCount] = obj.loadFromStateBuffer(stateBuffer);
 
             stamp = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
             safeLbl = regexprep(char(string(labelStr)), '[^A-Za-z0-9_-]', '_');
@@ -122,16 +135,12 @@ classdef Recorder < handle
             save(matPath, 'session', '-v7');
             writeFlightCsv(csvPath, session);
 
-            obj.Session = session;
-            obj.HasSession = true;
-            obj.DurationSec = max(session.TimeSec(end), eps);
-            obj.CursorSec = 0.0;
             obj.LoadedFilePath = matPath;
 
             files = struct( ...
                 'MatPath', matPath, ...
                 'CsvPath', csvPath, ...
-                'SampleCount', raw.SampleCount, ...
+                'SampleCount', sampleCount, ...
                 'DurationSec', obj.DurationSec);
         end
 
