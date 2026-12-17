@@ -1,6 +1,6 @@
 # 08 : Guide de Mise en Service de A à Z (Chez soi vers Salle de TP Polytech Lille)
 
-Ce guide opérationnel rassemble toutes les étapes pour préparer la **Raspberry Pi 4 (microSD 16 Go)** depuis chez soi avec un **partage de connexion smartphone**, configurer le **PC portable Windows (adaptateur USB-C vers Ethernet)**, puis brancher et valider l'ensemble en salle de TP sur le **Niryo Ned 1** via un switch Ethernet dédié.
+Ce guide opérationnel rassemble toutes les étapes pour préparer la **Raspberry Pi 4 (microSD 16 Go)** depuis chez soi avec un **partage de connexion smartphone**, configurer le **PC portable Windows (adaptateur USB-C vers Ethernet)**, puis brancher et valider l'ensemble en salle de TP sur le **Niryo Ned 2** via un switch Ethernet dédié.
 
 ---
 
@@ -9,7 +9,7 @@ Ce guide opérationnel rassemble toutes les étapes pour préparer la **Raspberr
 - **PC Windows** (MATLAB R2026b avec `ROS Toolbox` et `Robotics System Toolbox`) + **adaptateur USB-C vers Ethernet**.
 - **Raspberry Pi 4** + **carte microSD 16 Go** + **adaptateur lecteur microSD** pour le PC + **alimentation officielle USB-C 5 V / 3 A**.
 - **Chez soi (Phases 1 et 2) :** un smartphone en **partage de connexion Wi-Fi** (pour installer Docker, `zram` et télécharger l'image ARM64 avant d'aller en salle de TP).
-- **En salle de TP (Phases 4 et 5) :** le bras **Niryo Ned 1**, un **switch Ethernet** (non managé) et **3 câbles RJ45**.
+- **En salle de TP (Phases 4 et 5) :** le bras **Niryo Ned 2**, un **switch Ethernet** (non managé) et **3 câbles RJ45**.
 
 ---
 
@@ -164,7 +164,7 @@ Attendu : `eth0` porte bien `192.168.10.2/24` et l'image `ros1-ros2-gateway:arm6
 
 ---
 
-## Phase 4 : Branchement en salle de TP avec le Niryo Ned 1
+## Phase 4 : Branchement en salle de TP avec le Niryo Ned 2
 
 **Topologie filaire (zéro Wi-Fi d'école) :**
 
@@ -174,15 +174,15 @@ Attendu : `eth0` porte bien `192.168.10.2/24` et l'image `ros1-ros2-gateway:arm6
  192.168.10.10/24                         |                         192.168.10.2/24
  Profil : Prive                           |
                                           v
-                                   [Niryo Ned 1]
+                                   [Niryo Ned 2]
                                    Port RJ45 arriere
                                    IP fixe sur 192.168.10.x
 ```
 
-1. Relier les 3 équipements au switch par 3 câbles RJ45 : PC Windows (adaptateur USB-C/Ethernet), RPi 4 (`eth0`) et **Niryo Ned 1** (port Ethernet RJ45 situé à l'arrière de la base).
-2. Relever l'**adresse IP Ethernet** et le **hostname** du Niryo Ned 1 (auprès de l'enseignant ou via son interface).
-   - Si le Ned 1 est configuré sur `192.168.10.50/24`, conserver le plan d'adressage par défaut.
-   - Si le Ned 1 impose un autre sous-réseau Ethernet (par exemple `169.254.200.200/16` en configuration usine Niryo), adapter simplement l'IP du PC (`169.254.200.10`), `/etc/netplan/99-gateway.yaml` (`169.254.200.2/16`) et `.env` pour placer les 3 appareils dans le même sous-réseau.
+1. Relier les 3 équipements au switch par 3 câbles RJ45 : PC Windows (adaptateur USB-C/Ethernet), RPi 4 (`eth0`) et **Niryo Ned 2** (port Ethernet RJ45 situé à l'arrière de la base).
+2. Relever l'**adresse IP Ethernet** et le **hostname** du Niryo Ned 2 (auprès de l'enseignant ou via son interface).
+   - Si le Ned 2 est configuré sur `192.168.10.50/24`, conserver le plan d'adressage par défaut.
+   - Si le Ned 2 impose un autre sous-réseau Ethernet (par exemple `169.254.200.200/16` en configuration usine Niryo), adapter simplement l'IP du PC (`169.254.200.10`), `/etc/netplan/99-gateway.yaml` (`169.254.200.2/16`) et `.env` pour placer les 3 appareils dans le même sous-réseau.
 3. Ouvrir une session SSH sur la RPi 4 (`ssh ubuntu@192.168.10.2`) et éditer `.env` :
 
 ```bash
@@ -208,7 +208,7 @@ ROS_IP=192.168.10.2
 echo "192.168.10.50 niryo-ned" | sudo tee -a /etc/hosts
 ```
 
-4. Démarrer la passerelle complète (Couche 1 `ros1_bridge` + Watchdog + Couche 2 façade Niryo Ned 1) :
+4. Démarrer la passerelle complète (Couche 1 `ros1_bridge` + Watchdog + Couche 2 façade Niryo Ned 2) :
 
 ```bash
 docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml --profile ned up -d
@@ -220,7 +220,7 @@ docker compose --env-file .env -f rpi_bridge/docker/docker-compose.yml --profile
 
 Ne passer à l'étape suivante que lorsque l'étape courante est verte.
 
-### Contrôle 1 : Lien RPi 4 vers Niryo Ned 1 (ROS 1)
+### Contrôle 1 : Lien RPi 4 vers Niryo Ned 2 (ROS 1)
 
 Sur la RPi 4 :
 
@@ -229,7 +229,7 @@ ping -c 3 192.168.10.50
 nc -zv 192.168.10.50 11311
 ```
 
-- **Attendu :** `0% packet loss` et connexion réussie sur le port `11311` (`roscore` du Ned 1).
+- **Attendu :** `0% packet loss` et connexion réussie sur le port `11311` (`roscore` du Ned 2).
 
 ### Contrôle 2 : Santé globale de la passerelle sur la RPi 4
 
@@ -264,14 +264,14 @@ ros2('topic', 'list')
 ### Contrôle 4 : Lancement de `NedTwin` en mode `LIVE`
 
 ```matlab
-app = nedtwin.launch('Mode', 'live', 'Model', 'ned', ...
+app = nedtwin.launch('Mode', 'live', 'Model', 'ned2', ...
     'RpiIP', '192.168.10.2', 'LocalIP', '192.168.10.10');
 ```
 
 - **Attendu :**
   - bannière verte `ÉTAT : NOMINAL` ;
   - 4 cartes vertes dans le synoptique passerelle (`Robot`, `Bridge : WD OK`, `DDS`, `MATLAB`) ;
-  - en passant le robot en mode apprentissage (`Apprentissage : ON`, barre supérieure ou onglet `4. Sécurité & Apprent.`) et en le bougeant doucement à la main, le bras Ned 1 3D et les 6 jauges suivent en temps réel.
+  - en passant le robot en mode apprentissage (`Apprentissage : ON`, barre supérieure ou onglet `4. Sécurité & Apprent.`) et en le bougeant doucement à la main, le bras Ned 2 3D et les 6 jauges suivent en temps réel.
 
 ### Contrôle 5 : Premier mouvement piloté en sécurité
 
@@ -286,7 +286,7 @@ app = nedtwin.launch('Mode', 'live', 'Model', 'ned', ...
 | Symptôme | Cause la plus fréquente | Action corrective immédiate |
 | --- | --- | --- |
 | `ping 192.168.10.2` échoue depuis le PC | Adaptateur USB-C sans IP fixe ou câble débranché | Vérifier `ipconfig` sous PowerShell : l'adaptateur Ethernet doit afficher `192.168.10.10`. |
-| `healthcheck.sh` ne voit pas `/joint_states` sur la RPi 4 | `ROBOT_HOSTNAME` dans `.env` différent du hostname annoncé par le Ned 1 | Lancer `docker logs --tail 40 ros1_ros2_bridge` pour lire le hostname réel annoncé par ROS 1, corriger `ROBOT_HOSTNAME` dans `.env` et relancer `docker compose ... up -d`. |
+| `healthcheck.sh` ne voit pas `/joint_states` sur la RPi 4 | `ROBOT_HOSTNAME` dans `.env` différent du hostname annoncé par le Ned 2 | Lancer `docker logs --tail 40 ros1_ros2_bridge` pour lire le hostname réel annoncé par ROS 1, corriger `ROBOT_HOSTNAME` dans `.env` et relancer `docker compose ... up -d`. |
 | `ros2('topic', 'list')` reste vide côté MATLAB alors que `healthcheck.sh` est vert | Profil Windows `Public` ou pare-feu bloquant UDP `17900-17960` | Passer l'adaptateur USB-C/Ethernet en **Profil Privé** et vérifier la règle pare-feu de la Phase 3. |
 | `NedTwin` affiche `RTT : N/A (écho RPi absent)` mais les 4 cartes sont vertes | Comportement normal tant que `/gateway/heartbeat_echo` n'est pas activé sur la Pi | Aucun blocage : la fréquence, la gigue, les pertes et le watchdog fonctionnent normalement. |
 | Coupure réseau ou robot indisponible le jour de la soutenance | Plan B intégré | Basculer `NedTwin` en mode `REPLAY` (session `.mat`/`.csv` enregistrée côté PC) ou `MOCK` sans redémarrer l'application. |

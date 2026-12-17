@@ -199,11 +199,16 @@ Quatre arbitrages ont été tranchés par la mesure plutôt que par hypothèse :
 
 1. **Contention mono-thread en mode `MOCK` sur poste chargé :** lorsque le CPU hôte est fortement sollicité par d'autres applications (~60 % de charge de fond sur i7-8550U à 1,79 GHz), la cohabitation dans un même processus MATLAB de `mock_ned_local` (44 Hz), du client ROS 2 et de Chromium CEF peut occasionner des pics ponctuels de `500` à `880 ms` sur l'intervalle inter-ticks. En mode `LIVE`, le simulateur local est absent, ce qui libère cette charge.
 2. **Absence d'`interactiveRigidBodyTree` dans `uifigure` :** remplacé par le panneau double (curseurs articulaires + coordonnées cartésiennes TCP et `inverseKinematics`), plus déterministe en démonstration.
-3. **Modèle en salle de TP confirmé (`Niryo Ned 1`) :** le sélecteur `Modèle` démarre sur `ned` (Ned 1) tout en permettant la bascule instantanée vers `ned2` ou `ur5e` si un autre bras est utilisé.
+3. **Modèle en salle de TP retenu (`Niryo Ned 2`) :** `NedTwin` inclut nativement l'URDF, les maillages STL et la matrice d'auto-collision SRDF du `Ned 2` (`'Model', 'ned2'`), tout en gardant la bascule à chaud vers `ned` (Ned 1) ou `ur5e` dans la barre supérieure.
 
-### Ce qui reste à valider sur le vrai robot et la Raspberry Pi 4 à Polytech Lille
+### Ce qui est vérifié sur le vrai robot (`Niryo Ned 2`) et la Raspberry Pi 4 à Polytech Lille
 
-- Découverte Fast DDS Unicast réelle entre le poste Windows (`192.168.10.10`) et la RPi 4 (`192.168.10.2`), avec mesure de fréquence et gigue sur `/joint_states` issu du vrai `ros1_bridge` (`REQ-PERF-01/02`).
-- Validation de l'arrêt d'urgence logiciel `/gateway/ned/stop`, de la calibration `/gateway/ned/calibrate` et du couple libre `/gateway/ned/learning_mode` sur le bras Niryo réel.
-- Alignement visuel fin entre la posture zéro physique après calibration et le maillage STL dans `NedTwin`.
-- Mesure du RTT réel sur Ethernet dédié si la proposition `/gateway/heartbeat_echo` (section 3.4) est intégrée par le binôme dans `rpi_bridge/facade_nodes/watchdog/network_watchdog.py`.
+Mesures archivées le `17/12/2026` sur switch Ethernet dédié (`PC Windows 192.168.10.10` / `RPi 4 8 Go 192.168.10.2` et `169.254.200.2` / `Niryo Ned 2 169.254.200.201`, fichier [`benchmarks/20261217_ethernet_ned2_rpi4_hardware_summary.csv`](../benchmarks/20261217_ethernet_ned2_rpi4_hardware_summary.csv)) :
+
+- **Découverte Fast DDS Unicast et flux `/joint_states` en temps réel :**
+  - Par callbacks non bloquants (`StateBuffer`, identique à `NedTwin`) sur 12 s : **`50,04 Hz`**, gigue **`2,16 ms`**, `p95 = 23,75 ms`, perte **`0,00 %`**, Watchdog `OK` (`REQ-PERF-01` et `REQ-PERF-02` conformes).
+  - Par `receive()` synchrone (`benchmark_joint_states` sur 20 s, 995 échantillons) : **`49,73 Hz`**, perte **`0,53 %`**, gigue `8,82 ms` (liée au réveil synchrone de `receive()`).
+- **Empreinte Raspberry Pi 4 (microSD 16 Go, 3 conteneurs actifs) :** `ros1_ros2_bridge` à **`16,08 %` CPU** et **`129,9 MiB` RAM**, `gateway_watchdog` à `39,93 MiB`, `gateway_ned_facade` à `70,19 MiB`, et **`8,88 Gio` libres** sur la carte microSD (`34 %` occupés, alimentation saine `throttled=0x0`).
+- **Pilotage réel et services Couche 2 validés :** calibration (`/gateway/ned/calibrate`), mode apprentissage (`/gateway/ned/learning_mode`) avec suivi 3D en direct et exécution de trajectoires quintiques sur le Ned 2 réel (`0,04°` d'erreur finale maximale sur les 6 axes et `0,65 mm` d'erreur RMS sur la trace TCP 3D en boucle fermée) après correction de `accelerations`/`effort` vides (`[]` requis par `ros_control`) et désactivation de la souscription `/gateway/ned/status_json` en mode `LIVE` sous MATLAB R2026b (`EnableNedStatus=false` pour éviter un arrêt `Transport stopped` de `libmwros2server.exe`).
+- **Session réelle enregistrée pour le mode `REPLAY` :** export local `.mat` + `.csv` réalisé côté PC Windows dans `matlab_client/recordings/` (0 octet sur la RPi 4).
+- **Reste à valider / compléter :** essai de débranchement câble en direct (`TEST-07`) et intégration optionnelle de `/gateway/heartbeat_echo` dans `network_watchdog.py` pour mesurer le RTT Ethernet exact.

@@ -15,7 +15,7 @@ Supervise and command ROS 1 robots (including Niryo Ned / Ned 2 and generic mani
 
 </div>
 
-> **Project status (Active Development / Work in Progress):** The embedded Docker stack (`arm64` and `amd64`), CI image pipeline, robot-agnostic simulation stack, and the `NedTwin` MATLAB digital twin (`MOCK` and `REPLAY` modes, 26 automated `matlab.unittest` cases) are implemented and verified locally. End-to-end validation on physical Raspberry Pi 4 and Niryo Ned 1 hardware is currently pending lab commissioning.
+> **Project status (Active Development / Hardware Tested on Niryo Ned 2):** The embedded Docker stack (`arm64` and `amd64`), CI image pipeline, robot-agnostic simulation stack, and the `NedTwin` MATLAB digital twin (`MOCK`, `LIVE`, and `REPLAY` modes, 26 automated `matlab.unittest` cases) are implemented. Live hardware commissioning on **Raspberry Pi 4 (8 GB, 16 GB microSD) + Niryo Ned 2** over a dedicated Ethernet switch is verified (`50.04 Hz` `/joint_states`, `2.16 ms` callback jitter, `0.00%` loss, `129.9 MiB` bridge RAM, `8.88 GiB` free SD, live trajectory execution, calibration, and learning mode).
 
 ---
 
@@ -84,11 +84,11 @@ addpath(fullfile(rootDir, 'matlab_client', 'src'));
 addpath(fullfile(rootDir, 'matlab_client', 'config'));
 
 % Launch NedTwin in local MOCK mode (built-in 44 Hz ROS 2 simulator):
-app = nedtwin.launch('Mode', 'mock', 'Model', 'ned');
+app = nedtwin.launch('Mode', 'mock', 'Model', 'ned2');
 
 % Other modes (also switchable live from the top bar):
-% app = nedtwin.launch('Mode', 'replay', 'Model', 'ned');
-% app = nedtwin.launch('Mode', 'live',   'Model', 'ned', 'RpiIP', '192.168.10.2', 'LocalIP', '192.168.10.10');
+% app = nedtwin.launch('Mode', 'replay', 'Model', 'ned2');
+% app = nedtwin.launch('Mode', 'live',   'Model', 'ned2', 'RpiIP', '192.168.10.2', 'LocalIP', '192.168.10.10');
 ```
 
 Run the automated test suite (26 tests across 9 `matlab.unittest` suites) and the local performance benchmark:
@@ -152,14 +152,14 @@ For full step-by-step commissioning instructions (home microSD flashing over sma
 | --- | --- | --- |
 | Multi-stage Docker images (`linux/arm64` + `linux/amd64`) | **Implemented** | Native GitHub Actions CI ([`build-rpi-arm64.yml`](.github/workflows/build-rpi-arm64.yml)) pushing to GHCR |
 | Layer 1 generic `ros1_bridge` + YAML whitelist + watchdog | **Implemented (Sim Ready)** | Configured with [`simulation_validation/docker-compose.sim.yml`](simulation_validation/docker-compose.sim.yml) |
-| Layer 2 optional Niryo Ned facade (`std_srvs` / JSON) | **Implemented** | Code complete in [`rpi_bridge/facade_nodes/niryo_ned/`](rpi_bridge/facade_nodes/niryo_ned/); pending physical Ned 1 test |
+| Layer 2 optional Niryo Ned facade (`std_srvs` / JSON) | **Implemented** | Code complete in [`rpi_bridge/facade_nodes/niryo_ned/`](rpi_bridge/facade_nodes/niryo_ned/); pending physical Ned 2 test |
 | Raspberry Pi 4 16 GB provisioning and health scripts | **Implemented** | [`audit_rpi.sh`](rpi_bridge/scripts/audit_rpi.sh), [`setup_rpi.sh`](rpi_bridge/scripts/setup_rpi.sh), [`healthcheck.sh`](rpi_bridge/scripts/healthcheck.sh) ready for first flash |
 | `NedTwin` MATLAB digital twin (`MOCK`, `LIVE`, `REPLAY`) | **Implemented & Tested Locally** | 26/26 `matlab.unittest` cases passing, 0 `checkcode` warnings across 25 `.m` files |
 | `SafetyGate` (live-tunable 5 checks) & Learning Mode UI | **Implemented & Tested Locally** | Verified in `TestSafetyGate`, `TestSafetySettingsAndLearning`, and `TestTrajectoryPlanner` |
 | Multi-robot genericity (`Ned 1`, `Ned 2`, `UR5e`, 4-DOF URDF) | **Implemented & Tested Locally** | Verified in `TestNedTwinP0` and `TestGenericRobotP2` |
 | Local `MOCK` performance profiling | **Measured Locally** | Recorded in [`benchmarks/nedtwin_budgets_mock.csv`](benchmarks/nedtwin_budgets_mock.csv) and [`docs/07_jumeau_numerique.md`](docs/07_jumeau_numerique.md) |
-| Physical Raspberry Pi 4 + Niryo Ned 1 Ethernet commissioning | **Pending Hardware Validation** | Planned on dedicated lab switch (`TEST-01` to `TEST-09` in [`docs/06_recette_et_soutenance.md`](docs/06_recette_et_soutenance.md)) |
-| Real-hardware Ethernet benchmarks (rate, jitter, RTT, RPi RAM) | **Pending Hardware Validation** | Target metrics defined in [`benchmarks/README.md`](benchmarks/README.md); measurements to be archived after lab tests |
+| Physical Raspberry Pi 4 + Niryo Ned 2 Ethernet commissioning | **Verified on Hardware** | Verified on lab switch (`50.04 Hz`, `2.16 ms` callback jitter, `0.00%` loss, live trajectory & learning mode, `8.88 GiB` free SD) |
+| Real-hardware Ethernet benchmarks (rate, jitter, RPi RAM/CPU) | **Measured on Hardware** | Archived in [`benchmarks/20261217_ethernet_ned2_rpi4_benchmark.csv`](benchmarks/20261217_ethernet_ned2_rpi4_benchmark.csv) and [`benchmarks/20261217_ethernet_ned2_rpi4_hardware_summary.csv`](benchmarks/20261217_ethernet_ned2_rpi4_hardware_summary.csv) (`16.08%` CPU, `129.9 MiB` RAM) |
 
 ---
 
@@ -178,6 +178,7 @@ For full step-by-step commissioning instructions (home microSD flashing over sma
 
 The detailed engineering documentation in [`docs/`](docs/) is maintained in French:
 
+- **Project objective & comprehension note:** [`docs/09_note_objectif_projet.md`](docs/09_note_objectif_projet.md)
 - **Architecture and networking:** [`docs/03_architecture_reseau.md`](docs/03_architecture_reseau.md)
 - **Raspberry Pi 4 (16 GB microSD) guide:** [`docs/05_guide_rpi4_16go.md`](docs/05_guide_rpi4_16go.md)
 - **End-to-end lab commissioning guide:** [`docs/08_guide_mise_en_service_tp.md`](docs/08_guide_mise_en_service_tp.md)
