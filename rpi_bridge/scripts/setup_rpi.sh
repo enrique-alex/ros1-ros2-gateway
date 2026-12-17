@@ -20,14 +20,17 @@ TARGET_USER="${SUDO_USER:-ubuntu}"
 KERNEL_REL="$(uname -r)"
 EXTRA_PKGS=(ca-certificates curl gnupg lsb-release zram-tools)
 
-# Sur Ubuntu Server 24.04 Raspberry Pi, le module noyau zram est dans linux-modules-extra-raspi
-if echo "${KERNEL_REL}" | grep -q "raspi"; then
-  EXTRA_PKGS+=("linux-modules-extra-raspi")
-fi
-
 echo "[1/5] Mise à jour minimale APT & utilitaires (${EXTRA_PKGS[*]})..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
+# Sur Ubuntu Server 24.04 Raspberry Pi, le module noyau zram est dans linux-modules-extra-<kernel>
+if echo "${KERNEL_REL}" | grep -q "raspi"; then
+  if apt-cache show "linux-modules-extra-${KERNEL_REL}" >/dev/null 2>&1; then
+    EXTRA_PKGS+=("linux-modules-extra-${KERNEL_REL}")
+  elif apt-cache show "linux-modules-extra-raspi" >/dev/null 2>&1; then
+    EXTRA_PKGS+=("linux-modules-extra-raspi")
+  fi
+fi
 apt-get install -y --no-install-recommends "${EXTRA_PKGS[@]}"
 
 echo "[2/5] Installation de Docker Engine (dépôt officiel)..."

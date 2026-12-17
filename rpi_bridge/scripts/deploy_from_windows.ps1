@@ -36,7 +36,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 # 1. Vérifier les binaires OpenSSH & tar natifs Windows
-foreach ($cmd in @("ssh", "tar")) {
+foreach ($cmd in @("ssh", "scp", "tar")) {
     if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
         throw "Commande requise introuvable dans le PATH : $cmd"
     }
@@ -80,21 +80,34 @@ if ($DryRun) {
     exit 0
 }
 
-# 4. Créer l'arborescence cible puis streamer l'archive tar par SSH
-# Note : --warning=no-unknown-keyword supprime les avertissements PAX de bsdtar Windows sur GNU tar Linux
-$remoteCmd = "mkdir -p $RemoteDir && tar --warning=no-unknown-keyword -xzf - -C $RemoteDir && chmod +x $RemoteDir/rpi_bridge/scripts/*.sh $RemoteDir/rpi_bridge/docker/entrypoint.sh"
+# 4. Créer une archive tar.gz temporaire puis transférer par scp (évite la corruption binaire du pipe PowerShell 5.1)
+$tmpTar = Join-Path ([System.IO.Path]::GetTempPath()) ("ros1_ros2_deploy_" + [guid]::NewGuid().ToString("N") + ".tar.gz")
+$remoteTar = "/tmp/ros1_ros2_deploy.tar.gz"
+$remoteCmd = "mkdir -p $RemoteDir && tar --warning=no-unknown-keyword -xzf $remoteTar -C $RemoteDir && rm -f $remoteTar && chmod +x $RemoteDir/rpi_bridge/scripts/*.sh $RemoteDir/rpi_bridge/docker/entrypoint.sh"
 
 Push-Location $RepoRoot
 try {
-    $flatTarArgs = @("--exclude=*.log", "--exclude=__pycache__", "--exclude=*.pyc", "-czf", "-") + $itemsToPack
+    $flatTarArgs = @("--exclude=*.log", "--exclude=__pycache__", "--exclude=*.pyc", "-czf", $tmpTar) + $itemsToPack
+    & tar @flatTarArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Échec de création de l'archive tar locale (code de sortie $LASTEXITCODE)."
+    }
 
     $sshTarget = "$RpiUser@$RpiHost"
-    & tar @flatTarArgs | & ssh -p $SshPort $sshTarget $remoteCmd
+    & scp -P $SshPort $tmpTar "${sshTarget}:$remoteTar"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Échec du transfert scp vers la cible (code de sortie $LASTEXITCODE)."
+    }
+
+    & ssh -p $SshPort $sshTarget $remoteCmd
     if ($LASTEXITCODE -ne 0) {
         throw "Échec du déploiement SSH (code de sortie $LASTEXITCODE)."
     }
 } finally {
     Pop-Location
+    if (Test-Path $tmpTar) {
+        Remove-Item -Path $tmpTar -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host "[deploy] Synchronisation terminée avec succès." -ForegroundColor Green
