@@ -29,6 +29,7 @@ param(
     [string]$RemoteDir = "~/ros1-ros2-gateway",
 
     [switch]$IncludeEnv,
+    [switch]$IncludeSim,
     [switch]$DryRun
 )
 
@@ -69,6 +70,23 @@ if ($IncludeEnv) {
     }
     $itemsToPack += ".env"
     Write-Warning "Transfert explicite de .env activé (fichier local non versionné)."
+}
+
+if ($IncludeSim) {
+    $simFiles = @(
+        "simulation_validation/docker-compose.sim.yml",
+        "simulation_validation/mock_ros1_robot.py"
+    )
+    foreach ($sf in $simFiles) {
+        $fullSf = Join-Path $RepoRoot $sf
+        if (-not (Test-Path $fullSf)) {
+            throw "-IncludeSim demandé mais fichier introuvable : $fullSf"
+        }
+        if ([System.IO.File]::ReadAllText($fullSf).Contains("`r`n")) {
+            throw "Fins de ligne CRLF détectées dans $fullSf (convertir en LF)."
+        }
+        $itemsToPack += $sf
+    }
 }
 
 Write-Host "[deploy] Source      : $RepoRoot" -ForegroundColor Cyan

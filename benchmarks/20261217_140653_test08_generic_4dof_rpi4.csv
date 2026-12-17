@@ -1,0 +1,2 @@
+rpi_ip,robot_axes,cmd_topic,rate_hz,jitter_std_ms,drop_pct,wd_state,target_rad,final_rad,max_err_rad,max_err_deg
+192.168.10.2,"axis_1;axis_2;axis_3;axis_4",/joint_trajectory_controller/command,88.01,9.154,0.00,OK,"0.4500 -0.3500  0.5000 -0.2000","0.4500 -0.3500  0.5000 -0.2000",0.00000,0.000

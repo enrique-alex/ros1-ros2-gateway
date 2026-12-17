@@ -15,7 +15,7 @@ Supervise and command ROS 1 robots (including Niryo Ned / Ned 2 and generic mani
 
 </div>
 
-> **Project status (Active Development / Hardware Tested on Niryo Ned 2):** The embedded Docker stack (`arm64` and `amd64`), CI image pipeline, robot-agnostic simulation stack, and the `NedTwin` MATLAB digital twin (`MOCK`, `LIVE`, and `REPLAY` modes, 26 automated `matlab.unittest` cases) are implemented. Live hardware commissioning on **Raspberry Pi 4 (8 GB, 16 GB microSD) + Niryo Ned 2** over a dedicated Ethernet switch is verified (`50.04 Hz` `/joint_states`, `2.16 ms` callback jitter, `0.00%` loss, `129.9 MiB` bridge RAM, `8.88 GiB` free SD, live trajectory execution, calibration, and learning mode).
+> **Project status (Active Development / Hardware Verified on Raspberry Pi 4 & Niryo Ned 2):** The embedded Docker stack (`arm64` and `amd64`), CI image pipeline, robot-agnostic 4-DOF simulation stack on Raspberry Pi 4 ARM64, and the `NedTwin` MATLAB digital twin (`MOCK`, `LIVE`, and `REPLAY` modes, 27 `matlab.unittest` cases) are implemented. Live hardware commissioning on **Raspberry Pi 4 (8 GB, 16 GB microSD) + Niryo Ned 2** over a dedicated Ethernet switch is verified (`50.04 Hz` `/joint_states`, `2.16 ms` callback jitter, `0.00%` loss, `129.9 MiB` bridge RAM, `8.88 GiB` free SD, live trajectory execution, calibration, learning mode, Ethernet unplug failsafe & auto-recovery, and robot-agnostic 4-DOF bridge verification).
 
 ---
 
@@ -151,14 +151,15 @@ For full step-by-step commissioning instructions (home microSD flashing over sma
 | Component | Status | Verification Scope |
 | --- | --- | --- |
 | Multi-stage Docker images (`linux/arm64` + `linux/amd64`) | **Implemented** | Native GitHub Actions CI ([`build-rpi-arm64.yml`](.github/workflows/build-rpi-arm64.yml)) pushing to GHCR |
-| Layer 1 generic `ros1_bridge` + YAML whitelist + watchdog | **Implemented (Sim Ready)** | Configured with [`simulation_validation/docker-compose.sim.yml`](simulation_validation/docker-compose.sim.yml) |
-| Layer 2 optional Niryo Ned facade (`std_srvs` / JSON) | **Implemented** | Code complete in [`rpi_bridge/facade_nodes/niryo_ned/`](rpi_bridge/facade_nodes/niryo_ned/); pending physical Ned 2 test |
-| Raspberry Pi 4 16 GB provisioning and health scripts | **Implemented** | [`audit_rpi.sh`](rpi_bridge/scripts/audit_rpi.sh), [`setup_rpi.sh`](rpi_bridge/scripts/setup_rpi.sh), [`healthcheck.sh`](rpi_bridge/scripts/healthcheck.sh) ready for first flash |
-| `NedTwin` MATLAB digital twin (`MOCK`, `LIVE`, `REPLAY`) | **Implemented & Tested Locally** | 26/26 `matlab.unittest` cases passing, 0 `checkcode` warnings across 25 `.m` files |
-| `SafetyGate` (live-tunable 5 checks) & Learning Mode UI | **Implemented & Tested Locally** | Verified in `TestSafetyGate`, `TestSafetySettingsAndLearning`, and `TestTrajectoryPlanner` |
-| Multi-robot genericity (`Ned 1`, `Ned 2`, `UR5e`, 4-DOF URDF) | **Implemented & Tested Locally** | Verified in `TestNedTwinP0` and `TestGenericRobotP2` |
+| Layer 1 generic `ros1_bridge` + YAML whitelist + watchdog | **Verified on RPi 4 ARM64** | 4-DOF non-Niryo sim (`axis_1..axis_4`, `0` Niryo containers) via [`simulation_validation/docker-compose.sim.yml`](simulation_validation/docker-compose.sim.yml) + MATLAB live trajectory (`0.000 deg` error, [`20261217_140653_test08_generic_4dof_rpi4.csv`](benchmarks/20261217_140653_test08_generic_4dof_rpi4.csv)) |
+| Layer 2 optional Niryo Ned facade (`std_srvs` / JSON) | **Hardware Tested on Ned 2** | Calibration & learning mode verified on Ned 2 via [`rpi_bridge/facade_nodes/niryo_ned/`](rpi_bridge/facade_nodes/niryo_ned/); `status_json` live subscription gated (`EnableNedStatus=false`) under R2026b |
+| Raspberry Pi 4 16 GB provisioning and health scripts | **Verified on Hardware** | [`audit_rpi.sh`](rpi_bridge/scripts/audit_rpi.sh), [`setup_rpi.sh`](rpi_bridge/scripts/setup_rpi.sh), [`healthcheck.sh`](rpi_bridge/scripts/healthcheck.sh) verified live on RPi 4 (`8.88 GiB` free) |
+| `NedTwin` MATLAB digital twin (`MOCK`, `LIVE`, `REPLAY`) | **Implemented & Tested Locally** | 27 `matlab.unittest` cases (`26/26` baseline + buffered scene export), `0` `checkcode` warnings across `.m` files |
+| `SafetyGate` (live-tunable 5 checks) & Learning Mode UI | **Verified Locally & Hardware Tested** | Verified in `TestSafetyGate`, `TestSafetySettingsAndLearning`, `TestTrajectoryPlanner`, and live Ned 2 trajectories |
+| Multi-robot genericity (`Ned 1`, `Ned 2`, `UR5e`, 4-DOF URDF) | **Verified Locally & on RPi 4 ARM64** | Verified in `TestNedTwinP0`, `TestGenericRobotP2`, and live RPi 4 ARM64 4-DOF run (`TEST-08`) |
 | Local `MOCK` performance profiling | **Measured Locally** | Recorded in [`benchmarks/nedtwin_budgets_mock.csv`](benchmarks/nedtwin_budgets_mock.csv) and [`docs/07_jumeau_numerique.md`](docs/07_jumeau_numerique.md) |
 | Physical Raspberry Pi 4 + Niryo Ned 2 Ethernet commissioning | **Verified on Hardware** | Verified on lab switch (`50.04 Hz`, `2.16 ms` callback jitter, `0.00%` loss, live trajectory & learning mode, `8.88 GiB` free SD) |
+| Ethernet unplug failsafe & auto-recovery (`TEST-07`) | **Verified on Hardware** | Robot unplug (`1.512 s` MATLAB / `1.637 s` Watchdog `FAILSAFE`) & PC unplug (`1.529 s` MATLAB / `1.59 s` Watchdog `DEGRADED`) both auto-recovered without restart ([`20261217_141138_test07_robot_link_recovery.csv`](benchmarks/20261217_141138_test07_robot_link_recovery.csv), [`20261217_141317_test07_pc_link_recovery.csv`](benchmarks/20261217_141317_test07_pc_link_recovery.csv)) |
 | Real-hardware Ethernet benchmarks (rate, jitter, RPi RAM/CPU) | **Measured on Hardware** | Archived in [`benchmarks/20261217_ethernet_ned2_rpi4_benchmark.csv`](benchmarks/20261217_ethernet_ned2_rpi4_benchmark.csv) and [`benchmarks/20261217_ethernet_ned2_rpi4_hardware_summary.csv`](benchmarks/20261217_ethernet_ned2_rpi4_hardware_summary.csv) (`16.08%` CPU, `129.9 MiB` RAM) |
 
 ---
